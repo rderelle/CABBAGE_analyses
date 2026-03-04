@@ -12,7 +12,7 @@ These 2 directories contain 10 subdirectories, named 0 to 9, which correspond to
 
 Note: for some biosample IDs, the proteome files is not available.<br/>
 
-The master file containing all biosample information is `master_file_vX` (`X` being the versioning), located in this repo. The selection of entries was done from the PrecisionAMR database as follows:
+The master file containing all biosample information is `master_file_vX.tsv.gz` (`X` being the versioning), located in this repo. The selection of entries was done from the PrecisionAMR database as follows:
 - ignored entries added since CABBAGE
 - only considered species belonging to {'Salmonella enterica','Escherichia coli','Klebsiella pneumoniae','Neisseria gonorrhoeae', 'Streptococcus pneumoniae','Staphylococcus aureus','Mycobacterium tuberculosis'}
 - only considered biosample IDs with an ATB assembly
