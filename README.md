@@ -79,10 +79,13 @@ biosample3`<TAB>`out_snippy/biosample3.snps.filtered.tsv
 Requirement: none.
 
 ``` bash
-# From a directory of gzipped proteomes
+# From a directory of gzipped proteomes (default: UniRef90 classification)
 ./gene_matrix.py --indir proteomes_gz/ -o gene_presence_absence.tsv
 
-# From a 2-column mapping file
+# From a directory using UniRef50 instead of UniRef90
+./gene_matrix.py --indir proteomes_gz/ --uniref 50 -o gene_presence_absence.tsv
+
+# From a 2-column mapping file (isolate<TAB>path_to_gzipped_fasta)
 ./gene_matrix.py --infile isolates_and_paths.tsv -o gene_presence_absence.tsv
 ```
 
