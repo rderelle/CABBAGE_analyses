@@ -1,32 +1,38 @@
 #!/usr/bin/env python3
 """
-Build a gene presence/absence TSV matrix from gzipped proteome FASTA files.
+Build a gene presence/absence TSV matrix from gzipped proteome FASTA files,
+using UniRef90 (default) or UniRef50 IDs found in FASTA headers.
 
-- Input can be:
+Input can be:
   1) a directory (--indir) containing *.fas.gz / *.faa.gz / *.fasta.gz / *.fa.gz (or any *.gz)
      -> isolate name = filename with extensions removed (e.g. SAMEA123.fas.gz -> SAMEA123)
   2) a tabular file (--infile) with NO header:
         <isolate_name>\t<path_to_gzipped_fasta>
 
-- Genes (matrix columns) are taken from the FASTA header AFTER the first space.
-  Example header:
-    >CNPKNL_00040 MHYT domain, NO-binding membrane sensor
-  Column name becomes:
-    "MHYT domain, NO-binding membrane sensor"
+Expected FASTA header format:
+    >EKBHNK_00010 product=PE-PGRS family protein PE_PGRS3 Uniref90=UniRef90_A0A1K7GE87 Uniref50=UniRef50_A0A1K7GE87
+or
+    >EKBHNK_00005 product=hypothetical protein Uniref90= Uniref50=
 
-- Output:
-  TSV with first column = isolate, then one column per gene description, values 0/1.
+Classification rule:
+  - By default, use UniRef90 IDs as gene families.
+  - Optionally, use UniRef50 IDs instead (--uniref 50).
+  - If the chosen UniRef field is blank/missing, that protein is ignored.
+
+Output:
+  TSV with first column = isolate, then one column per UniRef ID, values 0/1.
 """
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import re
 import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Set, Tuple
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 def strip_extensions(p: Path) -> str:
@@ -42,11 +48,10 @@ def strip_extensions(p: Path) -> str:
     for suf in [".fas.gz", ".faa.gz", ".fasta.gz", ".fa.gz", ".fna.gz"]:
         if name.endswith(suf):
             return name[: -len(suf)]
-    # Generic fallback: remove all suffixes (.something)
+
     stem = p.stem
     while stem.endswith(".fas") or stem.endswith(".faa") or stem.endswith(".fasta") or stem.endswith(".fa") or stem.endswith(".fna"):
         stem = Path(stem).stem
-    # If it's still like X.fas (non-gz), keep stripping suffixes:
     while Path(stem).suffix:
         stem = Path(stem).stem
     return stem
@@ -60,16 +65,29 @@ def iter_gz_fasta_headers(gz_path: Path) -> Iterable[str]:
                 yield line[1:].strip()
 
 
-def header_to_gene_description(header: str) -> str | None:
-    """Extract gene description: everything after the first space."""
-    header = header.strip()
-    if not header:
+def extract_uniref_id(header: str, level: str) -> str | None:
+    """
+    Extract UniRef90 or UniRef50 from a FASTA header.
+
+    Examples:
+      header: 'EKBHNK_00010 product=... Uniref90=UniRef90_A0A1K7GE87 Uniref50=UniRef50_A0A1K7GE87'
+      level='90' -> 'UniRef90_A0A1K7GE87'
+      level='50' -> 'UniRef50_A0A1K7GE87'
+
+    Returns None if the chosen field is absent or blank.
+    """
+    field = f"Uniref{level}="
+
+    # Capture text after UnirefXX= up to the next " key=" token or end of line.
+    # This handles both:
+    #   Uniref90=UniRef90_XXXX
+    #   Uniref90=
+    m = re.search(rf"(?:^|\s){re.escape(field)}(.*?)(?=\s+\w+=|$)", header)
+    if not m:
         return None
-    parts = header.split(None, 1)  # split on any whitespace, once
-    if len(parts) < 2:
-        return None
-    desc = parts[1].strip()
-    return desc if desc else None
+
+    value = m.group(1).strip()
+    return value if value else None
 
 
 def load_inputs_from_indir(indir: Path) -> List[Tuple[str, Path]]:
@@ -114,61 +132,69 @@ def load_inputs_from_infile(infile: Path) -> List[Tuple[str, Path]]:
     return pairs
 
 
-def build_presence_absence(pairs: List[Tuple[str, Path]]) -> Tuple[List[str], List[str], Dict[str, Set[str]]]:
+def build_presence_absence(
+    pairs: List[Tuple[str, Path]],
+    uniref_level: str,
+) -> Tuple[List[str], List[str], Dict[str, Set[str]]]:
     """
     Returns:
       isolates (ordered),
-      genes (sorted),
-      isolate_to_genes mapping
+      families (sorted UniRef IDs),
+      isolate_to_families mapping
     """
-    isolate_to_genes: Dict[str, Set[str]] = {}
-    all_genes: Set[str] = set()
+    isolate_to_families: Dict[str, Set[str]] = {}
+    all_families: Set[str] = set()
     isolates: List[str] = []
 
     for isolate, gz_path in pairs:
-        if isolate in isolate_to_genes:
+        if isolate in isolate_to_families:
             raise ValueError(f"Duplicate isolate name: {isolate}")
         if not gz_path.is_file():
             raise FileNotFoundError(f"Proteome file not found for {isolate}: {gz_path}")
 
-        genes: Set[str] = set()
+        families: Set[str] = set()
         for hdr in iter_gz_fasta_headers(gz_path):
-            desc = header_to_gene_description(hdr)
-            if desc is None:
+            family = extract_uniref_id(hdr, uniref_level)
+            if family is None:
                 continue
-            genes.add(desc)
+            families.add(family)
 
-        isolate_to_genes[isolate] = genes
+        isolate_to_families[isolate] = families
         isolates.append(isolate)
-        all_genes.update(genes)
+        all_families.update(families)
 
-    genes_sorted = sorted(all_genes)
-    return isolates, genes_sorted, isolate_to_genes
+    families_sorted = sorted(all_families)
+    return isolates, families_sorted, isolate_to_families
 
 
-def write_matrix(out_tsv: Path, isolates: List[str], genes: List[str], isolate_to_genes: Dict[str, Set[str]]) -> None:
+def write_matrix(
+    out_tsv: Path,
+    isolates: List[str],
+    families: List[str],
+    isolate_to_families: Dict[str, Set[str]],
+) -> None:
     """Write TSV matrix with values 0/1."""
     out_tsv.parent.mkdir(parents=True, exist_ok=True)
 
     with out_tsv.open("wt", encoding="utf-8", newline="") as out:
         out.write("isolate")
-        for g in genes:
+        for fam in families:
             out.write("\t")
-            out.write(g)
+            out.write(fam)
         out.write("\n")
 
         for isolate in isolates:
-            present = isolate_to_genes.get(isolate, set())
+            present = isolate_to_families.get(isolate, set())
             out.write(isolate)
-            for g in genes:
+            for fam in families:
                 out.write("\t")
-                out.write("1" if g in present else "0")
+                out.write("1" if fam in present else "0")
             out.write("\n")
 
 
 def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(
-        description="Build a gene presence/absence TSV matrix from gzipped proteome FASTA files."
+        description="Build a gene presence/absence TSV matrix from gzipped proteome FASTA files using UniRef IDs."
     )
     ap.add_argument(
         "-V", "--version",
@@ -181,14 +207,23 @@ def main(argv: List[str]) -> int:
     group.add_argument("--indir", type=Path, help="Directory containing gzipped proteome FASTA files.")
     group.add_argument("--infile", type=Path, help="2-column file: isolate<TAB>path_to_gzipped_fasta (no header).")
     ap.add_argument("-o", "--out", type=Path, required=True, help="Output TSV path.")
+    ap.add_argument(
+        "--uniref",
+        choices=["90", "50"],
+        default="90",
+        help="Use UniRef90 (default) or UniRef50 to define gene families.",
+    )
 
     args = ap.parse_args(argv)
 
     pairs = load_inputs_from_indir(args.indir) if args.indir else load_inputs_from_infile(args.infile)
-    isolates, genes, isolate_to_genes = build_presence_absence(pairs)
-    write_matrix(args.out, isolates, genes, isolate_to_genes)
+    isolates, families, isolate_to_families = build_presence_absence(pairs, args.uniref)
+    write_matrix(args.out, isolates, families, isolate_to_families)
 
-    sys.stderr.write(f"Done. version={__version__} isolates={len(isolates)} genes={len(genes)} output={args.out}\n")
+    sys.stderr.write(
+        f"Done. version={__version__} isolates={len(isolates)} "
+        f"families={len(families)} uniref={args.uniref} output={args.out}\n"
+    )
     return 0
 
 
