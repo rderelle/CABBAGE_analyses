@@ -1,0 +1,20 @@
+data/
+download_sample_atb_assemblies.sh
+atb_assemblies/
+ref.fasta
+out_snippy/
+master_file_v1.tsv
+final_matrix.tsv
+master_file_v1_copy.tsv
+
+# unitig pipeline intermediates
+*/_bcalm_*/
+*/_decomp_*/
+*/_refs.txt
+
+unitig_fastas/
+test_u_output/
+patterns_out/
+graph_out/
+__pycache__/
+.DS_Store
