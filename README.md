@@ -88,3 +88,200 @@ Requirement: none.
 
 Same logic for sample names with `--indir` and `--infile` as in
 `snps.py`.
+
+------------------------------------------------------------------------
+
+### Unitig presence/absence matrix (pattern-collapsed)
+
+Requirements: bcalm (bioconda), unitig-caller (bioconda or pip).
+
+``` bash
+conda install -c bioconda bcalm unitig-caller
+```
+
+The unitig pipeline lives in `scripts/unitigs/` and has three steps
+that can be run individually or chained via the master script.
+
+Same `--indir` / `--infile` input logic as `snps.py` and `gene_matrix.py`.
+
+#### What are patterns?
+
+BCALM2 decomposes each assembly into **unitigs** — maximal non-branching
+paths in the de Bruijn graph.  After building a population-wide coloured
+de Bruijn graph and calling presence/absence per sample, the raw matrix
+may contain millions of unitig rows.  Many of these are uninformative
+for ML (too rare, too common, or perfectly redundant).
+
+The **patterns** step applies two filters and then collapses what
+remains:
+
+1. **Prevalence filter** — remove unitigs present in fewer than
+   `--min-present` samples (e.g., singletons) or absent in fewer than
+   `--min-absent` samples (e.g., near-constant features).
+2. **Co-occurrence collapsing** — unitigs with *identical*
+   presence/absence vectors across all samples carry the same
+   information.  They are merged into a single **pattern**.  The
+   mapping from each pattern back to its constituent unitigs is
+   preserved in a side-car file, so no information is lost.
+
+The result is a much smaller, ML-ready matrix where each column is a
+"pattern" rather than a raw unitig.
+
+#### Full pipeline (recommended)
+
+``` bash
+python scripts/unitigs/pipeline.py \
+    --indir assemblies/ -o unitig_output/ -t 8 \
+    --min-present 2 --min-absent 2 --stats
+
+# Or from a 2-column TSV mapping file
+python scripts/unitigs/pipeline.py \
+    --infile assemblies.tsv -o unitig_output/ -t 8 \
+    --min-present 2 --min-absent 2 --stats --resume
+```
+
+This creates three subdirectories:
+
+| Directory                | Contents                                              |
+|--------------------------|-------------------------------------------------------|
+| `unitig_output/unitigs/` | Per-sample unitig FASTAs from BCALM2 (subfolders)     |
+| `unitig_output/graph/`   | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
+| `unitig_output/patterns/`| Filtered pattern matrix (ML-ready) + metadata         |
+
+The ML-ready matrix is `unitig_output/patterns/patterns.samples.tsv`
+(isolates x patterns, 0/1 values).
+
+#### Step 1 — Unitig creation (`unitigs/`)
+
+Each isolate gets its own subfolder:
+
+```
+unitig_output/unitigs/
+├── SAMN1/
+│   ├── SAMN1.unitigs.fa         # always created
+│   ├── summary.tsv              # with --stats
+│   └── histogram.tsv.gz         # with --histogram
+├── SAMN2/
+│   ├── SAMN2.unitigs.fa
+│   ├── summary.tsv
+│   └── histogram.tsv.gz
+...
+```
+
+`summary.tsv` contains: unitig_count, base_count, kmer_count,
+singletons, pct_single. Enable with `--stats` / disable with
+`--no-stats`.
+
+`histogram.tsv.gz` contains the unitig length distribution. Enable with
+`--histogram` / disable with `--no-histogram`.
+
+#### Step 2 — Graph building + presence/absence calling (`graph/`)
+
+By default the pipeline saves the Bifrost graph (`.gfa` + `.color.bfg`)
+and extracts the unitig feature sequences into a FASTA:
+
+```
+unitig_output/graph/
+├── calls.rtab            # P/A matrix (unitigs × training samples)
+├── calls.unitigs.fa      # unitig sequences (= frozen feature set)
+├── calls.gfa             # Bifrost graph (--save-graph, default: on)
+└── calls.color.bfg       # per-sample colours
+```
+
+`calls.rtab` is the raw presence/absence matrix before any filtering.
+`calls.unitigs.fa` preserves the exact feature set used in training —
+this is the key file for scoring new data (see
+[Validation on new data](#validation-on-new-data) below).
+
+Use `--no-save-graph` in the pipeline if disk space is tight and you do
+not need the graph files (the feature FASTA is always written).
+
+#### Step 3 — Pattern filtering + collapsing (`patterns/`)
+
+```
+unitig_output/patterns/
+├── patterns.rtab               # pattern matrix (patterns × samples, 0/1)
+├── patterns.samples.tsv        # ML-ready matrix (isolates × patterns, 0/1)
+├── patterns.pattern_map.tsv    # pattern_id → constituent unitig sequences
+├── patterns.pattern_stats.tsv  # prevalence + number of unitigs per pattern
+└── patterns.summary.txt        # human-readable processing summary
+```
+
+| File | Description |
+|------|-------------|
+| `patterns.samples.tsv` | The matrix you feed to ML.  Rows = isolates, columns = pattern IDs, values = 0/1. |
+| `patterns.rtab` | Same data transposed (patterns as rows).  Useful for tools that expect the rtab convention. |
+| `patterns.pattern_map.tsv` | Two columns: `pattern_id` and `unitig_id`.  Each pattern maps to one or more unitig sequences.  Use this to trace a significant pattern back to its biological components. |
+| `patterns.pattern_stats.tsv` | Three columns: `pattern_id`, `prevalence` (number of samples carrying it), `n_unitigs_in_pattern`. |
+| `patterns.summary.txt` | Filter counts, collapse statistics, pattern size distribution. |
+
+#### Validation on new data
+
+To score new isolates on the same feature space as the training set
+(required for ML prediction), there are two `--query` modes.  Both take
+`--unitigs` (the training feature FASTA) but differ in the input
+population:
+
+| Mode | Input | Columns in output | Use case |
+|------|-------|-------------------|----------|
+| `--query --refs --unitigs` | New assemblies | New samples | Score new isolates on the training feature space (validation / deployment) |
+| `--query --graph --colours --unitigs` | Existing graph | Training samples | Re-query a different unitig set against the same training population |
+
+
+
+To score **new isolates**, create a plain text file listing one assembly
+path per line (not a TSV, assemblies must be decompressed):
+
+```
+# new_refs.txt  (one decompressed assembly per line)
+/path/to/new_sample_A.fa
+/path/to/new_sample_B.fa
+```
+
+``` bash
+# Score new samples against the training feature set
+mkdir -p new_output
+unitig-caller --query \
+    --refs new_refs.txt \
+    --unitigs unitig_output/graph/calls.unitigs.fa \
+    --rtab --out new_output/new_calls \
+    --kmer 31 --threads 8
+```
+
+To re-query a **different unitig set** against the training graph:
+
+``` bash
+# Query a custom unitig FASTA against the saved training graph
+unitig-caller --query \
+    --graph unitig_output/graph/calls.gfa \
+    --colours unitig_output/graph/calls.color.bfg \
+    --unitigs my_custom_unitigs.fa \
+    --rtab --out requery_output/result \
+    --threads 8
+```
+
+Both produce an `.rtab` with the same format — ready to run through
+`patterns.py` with the same filters or feed directly into a trained
+model.
+
+**Important notes on unitig-caller CLI:**
+- `--refs` expects a **plain text file** (one path per line), not a
+  2-column TSV.  Assemblies must be decompressed (`.fa`, not `.fa.gz`).
+- `--simple` mode (FM-index) only produces
+  `.pyseer` format, not `.rtab`.
+
+#### Running steps individually
+
+``` bash
+# Step 1: BCALM2 per assembly (k=31, abundance-min=1 for assemblies)
+python scripts/unitigs/create.py --indir assemblies/ -o unitig_fastas/ -t 8 \
+    --stats --histogram
+
+# Step 2: Build graph + query presence/absence
+python scripts/unitigs/graph.py --indir unitig_fastas/ -o graph_out/ -t 8 \
+    --write-graph
+
+# Step 3: Filter + collapse into patterns
+python scripts/unitigs/patterns.py --input graph_out/calls.rtab -o patterns_out/ \
+    --min-present 2 --min-absent 2
+```
