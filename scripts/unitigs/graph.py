@@ -182,6 +182,19 @@ def run(
 
     if resume and rtab_path.exists() and rtab_path.stat().st_size > 0:
         print(f"[SKIP] Counts matrix already exists: {rtab_path.name}")
+        # Even when resuming, ensure the feature FASTA exists so that
+        # downstream validation/ML code can rely on it being present.
+        unitig_fasta = outdir / f"{calls_prefix}.unitigs.fa"
+        if not unitig_fasta.exists() or unitig_fasta.stat().st_size == 0:
+            _extract_unitig_fasta_from_rtab(rtab_path, unitig_fasta)
+        if write_graph:
+            gfa = outdir / f"{calls_prefix}.gfa"
+            colours = _find_colours_file(outdir / calls_prefix)
+            if not (gfa.exists() and colours is not None and colours.exists()):
+                print(
+                    "[WARN] --resume + --write-graph requested but graph files "
+                    "are missing; they will not be regenerated in resume mode."
+                )
         return rtab_path
 
     # ── decompress gzipped unitigs if needed ────────────────────────
