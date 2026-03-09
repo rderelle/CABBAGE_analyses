@@ -131,14 +131,19 @@ The result is a much smaller, ML-ready matrix where each column is a
 
 ``` bash
 python scripts/unitigs/pipeline.py \
-    --indir assemblies/ -o unitig_output/ -t 8 \
+    --indir assemblies/ -o unitig_output/ -t 48 \
     --min-present 2 --min-absent 2 --stats
 
 # Or from a 2-column TSV mapping file
 python scripts/unitigs/pipeline.py \
-    --infile assemblies.tsv -o unitig_output/ -t 8 \
+    --infile assemblies.tsv -o unitig_output/ -t 48 \
     --min-present 2 --min-absent 2 --stats --resume
 ```
+
+`-t` is the total CPU budget.  Step 1 (BCALM2) automatically parallelises
+across isolates — each job gets up to 4 threads, and the remaining CPUs
+run concurrent jobs (e.g. `-t 48` → 12 jobs x 4 threads).  Steps 2-3
+use the full thread count for `unitig-caller`.
 
 This creates three subdirectories:
 
@@ -174,6 +179,25 @@ singletons, pct_single. Enable with `--stats` / disable with
 
 `histogram.tsv.gz` contains the unitig length distribution. Enable with
 `--histogram` / disable with `--no-histogram`.
+
+**Parallelism.** BCALM2 uses minimizer-based k-mer partitioning for
+multi-threading — effective on large datasets but with diminishing
+returns on small bacterial assemblies (~5 MB).  The pipeline
+automatically splits `-t` into concurrent BCALM2 jobs (up to 4 threads
+each).  When running `create.py` standalone
+you have finer control:
+
+``` bash
+# HPC with 48 cores → 48 parallel single-threaded BCALM2 runs
+python scripts/unitigs/create.py --infile assemblies.tsv -o unitigs/ -j 48
+
+# Or fewer parallel jobs with 2 threads each (useful if I/O-bound)
+python scripts/unitigs/create.py --infile assemblies.tsv -o unitigs/ -j 24 -t 2
+```
+
+`-j` / `--jobs` controls the number of isolates processed concurrently
+and `-t` / `--threads-per-job` sets BCALM2's `nb-cores` per invocation.
+The total CPU usage is at most `jobs × threads-per-job`.
 
 #### Step 2 — Graph building + presence/absence calling (`graph/`)
 
@@ -227,8 +251,6 @@ population:
 | `--query --refs --unitigs` | New assemblies | New samples | Score new isolates on the training feature space (validation / deployment) |
 | `--query --graph --colours --unitigs` | Existing graph | Training samples | Re-query a different unitig set against the same training population |
 
-
-
 To score **new isolates**, create a plain text file listing one assembly
 path per line (not a TSV, assemblies must be decompressed):
 
@@ -274,7 +296,7 @@ model.
 
 ``` bash
 # Step 1: BCALM2 per assembly (k=31, abundance-min=1 for assemblies)
-python scripts/unitigs/create.py --indir assemblies/ -o unitig_fastas/ -t 8 \
+python scripts/unitigs/create.py --indir assemblies/ -o unitig_fastas/ -j 48 \
     --stats --histogram
 
 # Step 2: Build graph + query presence/absence

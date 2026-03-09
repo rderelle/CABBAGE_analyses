@@ -10,11 +10,11 @@ Chains all three steps in sequence:
 
 Usage:
   python scripts/unitigs/pipeline.py \\
-      --indir assemblies/ -o unitig_output/ -t 8 \\
+      --indir assemblies/ -o unitig_output/ -t 48 \\
       --min-present 2 --min-absent 2
 
   python scripts/unitigs/pipeline.py \\
-      --infile assemblies.tsv -o unitig_output/ -t 8
+      --infile assemblies.tsv -o unitig_output/ -t 48
 """
 
 from __future__ import annotations
@@ -32,10 +32,29 @@ from patterns import run as run_patterns  # noqa: E402
 
 __version__ = "0.1.0"
 
+_BCALM_THREADS_PER_JOB = 4
+
 
 def die(msg: str, code: int = 1) -> None:
     print(f"[ERROR] {msg}", file=sys.stderr)
     sys.exit(code)
+
+
+def _partition_threads(total_threads: int) -> tuple[int, int]:
+    """
+    Split *total_threads* into (jobs, threads_per_job) for BCALM2.
+
+    Benchmarks show BCALM2 on small assemblies (~5 MB) gains ~2.4x from
+    _BCALM_THREADS_PER_JOB threads but almost nothing beyond that.  Saturating CPUs with many
+    single-or-few-threaded parallel jobs is faster than few highly-threaded
+    sequential jobs.
+
+    Strategy: give each BCALM2 invocation up to _BCALM_THREADS_PER_JOB threads,
+    then run as many concurrent jobs as fit in the budget.
+    """
+    tpj = min(_BCALM_THREADS_PER_JOB, total_threads)
+    jobs = max(1, total_threads // tpj)
+    return jobs, tpj
 
 
 def run(
@@ -59,6 +78,9 @@ def run(
 ) -> Path:
     """
     Run the full unitig pipeline.  Returns path to the ML-ready matrix.
+
+    *threads* is the total CPU budget.  Step 1 auto-partitions into
+    parallel BCALM2 jobs; steps 2-3 use the full thread count.
     """
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -67,9 +89,18 @@ def run(
     patterns_dir = outdir / "patterns"
 
     # ── Step 1: Create per-sample unitigs ───────────────────────────
+    create_jobs, create_tpj = _partition_threads(threads)
+
     print("\n" + "=" * 60)
     print(" STEP 1 / 3 : BCALM2 — unitig creation")
-    print("=" * 60 + "\n")
+    print("=" * 60)
+    if create_jobs > 1:
+        print(
+            f"  (auto-parallel: {create_jobs} jobs x "
+            f"{create_tpj} threads each from {threads} total)\n"
+        )
+    else:
+        print()
 
     run_create(
         indir=indir,
@@ -77,7 +108,8 @@ def run(
         outdir=unitigs_dir,
         kmer_size=kmer_size,
         abundance_min=abundance_min,
-        threads=threads,
+        threads=create_tpj,
+        jobs=create_jobs,
         resume=resume,
         stats=stats,
         histogram=histogram,
@@ -120,7 +152,7 @@ def run(
     print(f"\n  Per-sample unitigs : {unitigs_dir}/")
     print(f"  Graph + counts     : {graph_dir}/")
     if save_graph:
-        print(f"  Graph saved (GFA + colours) for future querying")
+        print("  Graph saved (GFA + colours) for future querying")
     print(f"  Feature unitigs    : {graph_dir / 'calls.unitigs.fa'}")
     print(f"  Patterns           : {patterns_dir}/")
     print(f"\n  ML-ready matrix    : {ml_matrix}\n")
@@ -170,7 +202,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument(
         "-t", "--threads", type=int, default=1,
-        help="CPU threads for all external tools.",
+        help="Total CPU threads (default: 1).  Step 1 auto-parallelises\n"
+             "isolates; steps 2-3 use all threads for unitig-caller.",
     )
 
     # ── graph params (step 2) ──────────────────────────────────────

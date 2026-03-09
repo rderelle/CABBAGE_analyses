@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -161,7 +162,10 @@ def run_bcalm_for_isolate(
     abundance_min: int,
     threads: int,
 ) -> Path:
-    """Run BCALM2 in an isolated temp dir, return final unitigs path."""
+    """Run BCALM2 in an isolated temp dir, return final unitigs path.
+
+    Raises RuntimeError on failure (safe for use inside a process pool).
+    """
     final_path = isolate_dir / f"{isolate}.unitigs.fa"
 
     with tempfile.TemporaryDirectory(dir=outdir, prefix=f"_bcalm_{isolate}_") as tmp:
@@ -179,20 +183,65 @@ def run_bcalm_for_isolate(
         try:
             subprocess.run(cmd, check=True, capture_output=True, text=True)
         except FileNotFoundError:
-            die("bcalm not found in PATH. Install: conda install -c bioconda bcalm")
+            raise RuntimeError(
+                "bcalm not found in PATH. "
+                "Install: conda install -c bioconda bcalm"
+            )
         except subprocess.CalledProcessError as e:
-            die(
+            raise RuntimeError(
                 f"bcalm failed for isolate '{isolate}' (exit {e.returncode}).\n"
                 f"stderr: {e.stderr[:500]}"
             )
 
         unitigs_fa = Path(f"{out_prefix}.unitigs.fa")
         if not unitigs_fa.exists() or unitigs_fa.stat().st_size == 0:
-            die(f"BCALM2 produced no unitigs for '{isolate}'")
+            raise RuntimeError(f"BCALM2 produced no unitigs for '{isolate}'")
 
         shutil.move(str(unitigs_fa), str(final_path))
 
     return final_path
+
+
+def _process_isolate(
+    isolate: str,
+    assembly_path: Path,
+    outdir: Path,
+    kmer_size: int,
+    abundance_min: int,
+    threads_per_job: int,
+    resume: bool,
+    do_stats: bool,
+    do_histogram: bool,
+) -> Tuple[str, Path, str | None]:
+    """
+    Self-contained worker for one isolate.
+
+    Returns (isolate, unitig_path, error_message_or_None).
+    Designed to be submitted to a ProcessPoolExecutor.
+    """
+    isolate_dir = outdir / isolate
+    isolate_dir.mkdir(parents=True, exist_ok=True)
+    final = isolate_dir / f"{isolate}.unitigs.fa"
+
+    if resume and final.exists() and final.stat().st_size > 0:
+        path = final
+    else:
+        try:
+            path = run_bcalm_for_isolate(
+                isolate, assembly_path, isolate_dir, outdir,
+                kmer_size, abundance_min, threads_per_job,
+            )
+        except RuntimeError as exc:
+            return (isolate, final, str(exc))
+
+    if do_stats or do_histogram:
+        st = compute_unitig_stats(path, kmer_size)
+        if do_stats:
+            write_isolate_summary(isolate_dir, st)
+        if do_histogram:
+            write_isolate_histogram(isolate_dir, st)
+
+    return (isolate, path, None)
 
 
 # ── Public API ──────────────────────────────────────────────────────
@@ -205,11 +254,19 @@ def run(
     kmer_size: int = 31,
     abundance_min: int = 1,
     threads: int = 1,
+    jobs: int = 1,
     resume: bool = False,
     stats: bool = False,
     histogram: bool = False,
 ) -> List[Tuple[str, Path]]:
-    """Run BCALM2 per assembly. Returns [(isolate, unitig_fasta_path), ...]."""
+    """
+    Run BCALM2 per assembly. Returns [(isolate, unitig_fasta_path), ...].
+
+    When *jobs* > 1, isolates are processed in parallel using a
+    ProcessPoolExecutor.  Each worker gets *threads* CPU threads for
+    its BCALM2 invocation.  For assemblies, ``jobs=N, threads=1`` is
+    typically faster than ``jobs=1, threads=N`` (see benchmarks in README).
+    """
     if (indir is None) == (infile is None):
         die("Provide exactly one of --indir or --infile")
 
@@ -226,45 +283,66 @@ def run(
         print(f"[INFO] Found {len(items)} assemblies in {infile}")
 
     outdir.mkdir(parents=True, exist_ok=True)
-    print(f"[INFO] BCALM2: k={kmer_size}, abundance-min={abundance_min}, threads={threads}")
+
+    if jobs > 1:
+        print(
+            f"[INFO] BCALM2: k={kmer_size}, abundance-min={abundance_min}, "
+            f"jobs={jobs}, threads-per-job={threads}"
+        )
+    else:
+        print(f"[INFO] BCALM2: k={kmer_size}, abundance-min={abundance_min}, threads={threads}")
     if stats:
         print("[INFO] Per-isolate stats enabled  (summary.tsv)")
     if histogram:
         print("[INFO] Per-isolate histograms enabled (histogram.tsv.gz)")
 
-    need_compute = stats or histogram
     results: List[Tuple[str, Path]] = []
+    errors: List[str] = []
 
-    for isolate, asm in items:
-        isolate_dir = outdir / isolate
-        isolate_dir.mkdir(parents=True, exist_ok=True)
-        final = isolate_dir / f"{isolate}.unitigs.fa"
+    if jobs <= 1:
+        # ── serial path (original behaviour) ────────────────────────
+        for isolate, asm in items:
+            existing = outdir / isolate / f"{isolate}.unitigs.fa"
+            was_present = existing.exists() and existing.stat().st_size > 0
+            iso, path, err = _process_isolate(
+                isolate, asm, outdir, kmer_size, abundance_min,
+                threads, resume, stats, histogram,
+            )
+            if err:
+                die(err)
+            tag = "SKIP" if (resume and was_present) else "DONE"
+            print(f"[{tag}] {iso} -> {iso}/{path.name}")
+            results.append((iso, path))
+    else:
+        # ── parallel path ───────────────────────────────────────────
+        done_count = 0
+        total = len(items)
 
-        if resume and final.exists() and final.stat().st_size > 0:
-            print(f"[SKIP] {isolate}")
-            results.append((isolate, final))
-            if need_compute:
-                st = compute_unitig_stats(final, kmer_size)
-                if stats:
-                    write_isolate_summary(isolate_dir, st)
-                if histogram:
-                    write_isolate_histogram(isolate_dir, st)
-            continue
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            futures = {
+                pool.submit(
+                    _process_isolate,
+                    isolate, asm, outdir, kmer_size, abundance_min,
+                    threads, resume, stats, histogram,
+                ): isolate
+                for isolate, asm in items
+            }
 
-        print(f"[RUN ] {isolate} -> bcalm")
-        path = run_bcalm_for_isolate(
-            isolate, asm, isolate_dir, outdir,
-            kmer_size, abundance_min, threads,
-        )
-        print(f"[DONE] {isolate} -> {isolate}/{path.name}")
-        results.append((isolate, path))
+            for future in as_completed(futures):
+                done_count += 1
+                iso, path, err = future.result()
+                if err:
+                    errors.append(f"{iso}: {err}")
+                    print(f"[FAIL] {iso} ({done_count}/{total})", flush=True)
+                else:
+                    results.append((iso, path))
+                    print(f"[DONE] {iso} ({done_count}/{total})", flush=True)
 
-        if need_compute:
-            st = compute_unitig_stats(path, kmer_size)
-            if stats:
-                write_isolate_summary(isolate_dir, st)
-            if histogram:
-                write_isolate_histogram(isolate_dir, st)
+        if errors:
+            print(f"\n[ERROR] {len(errors)} isolate(s) failed:", file=sys.stderr)
+            for e in errors:
+                print(f"  {e}", file=sys.stderr)
+            die(f"Aborting: {len(errors)}/{total} isolates failed")
 
     print(f"[INFO] Unitigs created for {len(results)} isolates -> {outdir}")
     return results
@@ -303,8 +381,14 @@ def main(argv: list[str] | None = None) -> None:
         help="Minimum k-mer abundance (default: 1, appropriate for assemblies).",
     )
     ap.add_argument(
-        "-t", "--threads", type=int, default=1,
-        help="CPU threads for BCALM2.",
+        "-j", "--jobs", type=int, default=1,
+        help="Number of isolates to process in parallel (default: 1).\n"
+             "For assemblies, --jobs N --threads-per-job 1 is typically\n"
+             "faster than --jobs 1 --threads-per-job N.",
+    )
+    ap.add_argument(
+        "-t", "--threads-per-job", type=int, default=1,
+        help="CPU threads per BCALM2 invocation (default: 1).",
     )
     ap.add_argument(
         "--resume", action="store_true",
@@ -334,8 +418,10 @@ def main(argv: list[str] | None = None) -> None:
         die("--kmer-size must be >= 1")
     if args.abundance_min < 1:
         die("--abundance-min must be >= 1")
-    if args.threads < 1:
-        die("--threads must be >= 1")
+    if args.jobs < 1:
+        die("--jobs must be >= 1")
+    if args.threads_per_job < 1:
+        die("--threads-per-job must be >= 1")
 
     run(
         indir=args.indir,
@@ -343,7 +429,8 @@ def main(argv: list[str] | None = None) -> None:
         outdir=args.outdir,
         kmer_size=args.kmer_size,
         abundance_min=args.abundance_min,
-        threads=args.threads,
+        jobs=args.jobs,
+        threads=args.threads_per_job,
         resume=args.resume,
         stats=args.stats,
         histogram=args.histogram,
