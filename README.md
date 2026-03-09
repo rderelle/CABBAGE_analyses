@@ -93,14 +93,18 @@ Same logic for sample names with `--indir` and `--infile` as in
 
 ### Unitig presence/absence matrix (pattern-collapsed)
 
-Requirements: bcalm (bioconda), unitig-caller (bioconda or pip).
+Requirements: unitig-caller (bioconda or pip).  BCALM2 (bioconda) is
+optional — only needed when running the full 3-step pipeline.
 
 ``` bash
-conda install -c bioconda bcalm unitig-caller
+conda install -c bioconda unitig-caller    # required
+conda install -c bioconda bcalm            # optional (for full pipeline)
 ```
 
-The unitig pipeline lives in `scripts/unitigs/` and has three steps
-that can be run individually or chained via the master script.
+The unitig pipeline lives in `scripts/unitigs/` and has two modes:
+a **direct mode** (unitig-caller only, 2 steps) and a **full mode**
+(BCALM2 + unitig-caller, 3 steps).  Both produce the same final matrix.
+Steps can also be run individually.
 
 Same `--indir` / `--infile` input logic as `snps.py` and `gene_matrix.py`.
 
@@ -127,7 +131,28 @@ remains:
 The result is a much smaller, ML-ready matrix where each column is a
 "pattern" rather than a raw unitig.
 
-#### Full pipeline (recommended)
+#### Direct mode (`--skip-bcalm`, recommended for most users)
+
+Passes raw assemblies straight to unitig-caller (Bifrost).  Faster and
+simpler — no per-sample intermediates.
+
+``` bash
+python scripts/unitigs/pipeline.py \
+    --infile assemblies.tsv -o unitig_output/ -t 48 \
+    --skip-bcalm --min-present 2 --min-absent 2
+```
+
+Creates two subdirectories:
+
+| Directory                | Contents                                              |
+|--------------------------|-------------------------------------------------------|
+| `unitig_output/graph/`   | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
+| `unitig_output/patterns/`| Filtered pattern matrix (ML-ready) + metadata         |
+
+#### Full pipeline (with BCALM2)
+
+Adds a per-sample BCALM2 step before unitig-caller.  Useful when you
+need per-sample QC stats or fault isolation per isolate.
 
 ``` bash
 python scripts/unitigs/pipeline.py \
@@ -153,8 +178,9 @@ This creates three subdirectories:
 | `unitig_output/graph/`   | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
 | `unitig_output/patterns/`| Filtered pattern matrix (ML-ready) + metadata         |
 
-The ML-ready matrix is `unitig_output/patterns/patterns.samples.tsv`
-(isolates x patterns, 0/1 values).
+Both modes produce the same ML-ready matrix at
+`unitig_output/patterns/patterns.samples.tsv` (isolates x patterns, 0/1
+values).
 
 #### Step 1 — Unitig creation (`unitigs/`)
 

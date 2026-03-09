@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
 """
-Unitig pipeline: assemblies -> unitig FASTAs -> coloured dBG -> pattern matrix.
+Unitig pipeline: assemblies -> coloured dBG -> pattern matrix.
 
-Chains all three steps in sequence:
-  1) create   – BCALM2 per assembly          -> <outdir>/unitigs/
-  2) graph    – unitig-caller build + query   -> <outdir>/graph/
-                (saves graph + feature FASTA by default for validation)
-  3) patterns – filter + collapse             -> <outdir>/patterns/
+Two modes:
+
+  Default (3 steps):
+    1) create   – BCALM2 per assembly          -> <outdir>/unitigs/
+    2) graph    – unitig-caller build + query   -> <outdir>/graph/
+    3) patterns – filter + collapse             -> <outdir>/patterns/
+
+  --skip-bcalm (2 steps):
+    1) graph    – unitig-caller on raw assemblies -> <outdir>/graph/
+    2) patterns – filter + collapse               -> <outdir>/patterns/
 
 Usage:
+  # Full pipeline (BCALM2 + unitig-caller)
   python scripts/unitigs/pipeline.py \\
       --indir assemblies/ -o unitig_output/ -t 48 \\
       --min-present 2 --min-absent 2
 
+  # Direct mode (unitig-caller only, faster but no per-sample QC)
   python scripts/unitigs/pipeline.py \\
-      --infile assemblies.tsv -o unitig_output/ -t 48
+      --infile assemblies.tsv -o unitig_output/ -t 48 \\
+      --skip-bcalm --min-present 2 --min-absent 2
 """
 
 from __future__ import annotations
@@ -26,7 +34,11 @@ from pathlib import Path
 # Allow imports of sibling modules regardless of how the script is invoked
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from create import run as run_create      # noqa: E402
+from create import (                      # noqa: E402
+    find_assemblies,
+    isolate_name_from_path,
+    run as run_create,
+)
 from graph import run as run_graph        # noqa: E402
 from patterns import run as run_patterns  # noqa: E402
 
@@ -57,6 +69,29 @@ def _partition_threads(total_threads: int) -> tuple[int, int]:
     return jobs, tpj
 
 
+def _collect_assembly_tsv(
+    indir: Path | None, infile: Path | None, tmpdir: Path,
+) -> Path:
+    """Build a 2-column TSV of (isolate, path) from --indir or --infile.
+
+    When *infile* is given it is returned as-is.  When *indir* is given
+    the assemblies are discovered, paired with isolate names, and written
+    to a temporary TSV inside *tmpdir*.
+    """
+    if infile is not None:
+        return infile
+
+    pairs = [
+        (isolate_name_from_path(p), p)
+        for p in find_assemblies(indir)
+    ]
+    tsv = tmpdir / "_assemblies.tsv"
+    with open(tsv, "w") as fh:
+        for iso, path in pairs:
+            fh.write(f"{iso}\t{path}\n")
+    return tsv
+
+
 def run(
     *,
     indir: Path | None = None,
@@ -75,12 +110,17 @@ def run(
     force_binary: bool = False,
     gzip_outputs: bool = False,
     prefix: str = "patterns",
+    skip_bcalm: bool = False,
 ) -> Path:
     """
     Run the full unitig pipeline.  Returns path to the ML-ready matrix.
 
     *threads* is the total CPU budget.  Step 1 auto-partitions into
     parallel BCALM2 jobs; steps 2-3 use the full thread count.
+
+    When *skip_bcalm* is True, raw assemblies are passed directly to
+    unitig-caller (Bifrost), bypassing BCALM2.  This is faster but
+    produces no per-sample unitig files or QC stats.
     """
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -88,11 +128,70 @@ def run(
     graph_dir = outdir / "graph"
     patterns_dir = outdir / "patterns"
 
+    if skip_bcalm:
+        total_steps = 2
+        step = 0
+
+        # ── Step 1/2: Build graph directly from assemblies ──────────
+        step += 1
+        print("\n" + "=" * 60)
+        print(f" STEP {step} / {total_steps} : "
+              "unitig-caller — graph + presence/absence (direct)")
+        print("=" * 60 + "\n")
+
+        assembly_tsv = _collect_assembly_tsv(indir, infile, outdir)
+        rtab_path = run_graph(
+            infile=assembly_tsv,
+            outdir=graph_dir,
+            kmer_size=kmer_size,
+            threads=threads,
+            query=query,
+            resume=resume,
+            write_graph=save_graph,
+        )
+        if assembly_tsv != infile:
+            assembly_tsv.unlink(missing_ok=True)
+
+        # ── Step 2/2: Filter + collapse ─────────────────────────────
+        step += 1
+        print("\n" + "=" * 60)
+        print(f" STEP {step} / {total_steps} : "
+              "pattern filtering + collapsing")
+        print("=" * 60 + "\n")
+
+        ml_matrix = run_patterns(
+            input_path=rtab_path,
+            outdir=patterns_dir,
+            min_present=min_present,
+            min_absent=min_absent,
+            prefix=prefix,
+            force_binary=force_binary,
+            gzip_outputs=gzip_outputs,
+        )
+
+        # ── Summary ─────────────────────────────────────────────────
+        print("\n" + "=" * 60)
+        print(" PIPELINE COMPLETE  (direct mode — BCALM2 skipped)")
+        print("=" * 60)
+        print(f"\n  Graph + counts     : {graph_dir}/")
+        if save_graph:
+            print("  Graph saved (GFA + colours) for future querying")
+        print(f"  Feature unitigs    : {graph_dir / 'calls.unitigs.fa'}")
+        print(f"  Patterns           : {patterns_dir}/")
+        print(f"\n  ML-ready matrix    : {ml_matrix}\n")
+
+        return ml_matrix
+
+    # ── Full pipeline (3 steps) ─────────────────────────────────────
+    total_steps = 3
+    step = 0
+
     # ── Step 1: Create per-sample unitigs ───────────────────────────
+    step += 1
     create_jobs, create_tpj = _partition_threads(threads)
 
     print("\n" + "=" * 60)
-    print(" STEP 1 / 3 : BCALM2 — unitig creation")
+    print(f" STEP {step} / {total_steps} : BCALM2 — unitig creation")
     print("=" * 60)
     if create_jobs > 1:
         print(
@@ -116,8 +215,10 @@ def run(
     )
 
     # ── Step 2: Build graph + query P/A ─────────────────────────────
+    step += 1
     print("\n" + "=" * 60)
-    print(" STEP 2 / 3 : unitig-caller — graph + presence/absence")
+    print(f" STEP {step} / {total_steps} : "
+          "unitig-caller — graph + presence/absence")
     print("=" * 60 + "\n")
 
     rtab_path = run_graph(
@@ -131,8 +232,9 @@ def run(
     )
 
     # ── Step 3: Filter + collapse into patterns ─────────────────────
+    step += 1
     print("\n" + "=" * 60)
-    print(" STEP 3 / 3 : pattern filtering + collapsing")
+    print(f" STEP {step} / {total_steps} : pattern filtering + collapsing")
     print("=" * 60 + "\n")
 
     ml_matrix = run_patterns(
@@ -165,8 +267,10 @@ def run(
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         description=(
-            "Full unitig pipeline: assemblies -> BCALM2 -> "
-            "coloured dBG -> filtered pattern matrix."
+            "Unitig pipeline: assemblies -> coloured dBG -> "
+            "filtered pattern matrix.\n\n"
+            "Default: BCALM2 per-sample -> unitig-caller -> patterns (3 steps).\n"
+            "With --skip-bcalm: unitig-caller on raw assemblies -> patterns (2 steps)."
         ),
         formatter_class=argparse.RawTextHelpFormatter,
     )
@@ -247,12 +351,18 @@ def main(argv: list[str] | None = None) -> None:
 
     # ── general ─────────────────────────────────────────────────────
     ap.add_argument(
+        "--skip-bcalm", action="store_true", default=False,
+        help="Skip BCALM2 and pass raw assemblies directly to\n"
+             "unitig-caller (Bifrost).  Faster, but no per-sample\n"
+             "unitig files or QC stats.  Final matrix is identical.",
+    )
+    ap.add_argument(
         "--resume", action="store_true",
         help="Resume: skip steps/isolates with existing outputs.",
     )
     ap.add_argument(
         "--stats", action="store_true", default=False,
-        help="Write per-isolate summary.tsv in step 1.",
+        help="Write per-isolate summary.tsv in step 1 (ignored with --skip-bcalm).",
     )
     ap.add_argument(
         "--no-stats", dest="stats", action="store_false",
@@ -260,7 +370,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument(
         "--histogram", action="store_true", default=False,
-        help="Write per-isolate histogram.tsv.gz in step 1.",
+        help="Write per-isolate histogram.tsv.gz in step 1 (ignored with --skip-bcalm).",
     )
     ap.add_argument(
         "--no-histogram", dest="histogram", action="store_false",
@@ -293,6 +403,7 @@ def main(argv: list[str] | None = None) -> None:
         force_binary=args.force_binary,
         gzip_outputs=args.gzip_outputs,
         prefix=args.prefix,
+        skip_bcalm=args.skip_bcalm,
     )
 
 
