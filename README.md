@@ -20,6 +20,90 @@ The master file containing all biosample information is `master_file_vX.tsv.gz` 
 
 ------------------------------------------------------------------------
 
+### Cohort stratification (species + antibiotic)
+
+Every downstream analysis (representations, ML) is run **per species**
+because the genetic architecture of resistance varies across organisms.  Within each species, samples are further split by
+**antibiotic** to form individual prediction cohorts.
+
+The `scripts/cohorts.py` module reads the master phenotype file and
+produces a directory of ready-to-use sample lists:
+
+```
+cohorts/
+├── index.tsv                              # master lookup for all cohorts
+├── Salmonella_enterica/
+│   ├── samples.tsv                        # ALL samples for this species
+│   ├── assemblies_input.tsv               # 2-col TSV for pipelines (with --assemblies-root)
+│   ├── tetracycline.tsv                   # per-drug cohort
+│   ├── trimethoprim_sulfamethoxazole.tsv
+│   └── ...
+├── Klebsiella_pneumoniae/
+│   ├── samples.tsv
+│   ├── meropenem.tsv
+│   └── ...
+└── ...
+```
+
+**Species-level files** :
+
+- `samples.tsv` — every unique biosample for the species with metadata
+  (biosample, species, antibiotic, phenotype, country, year).
+- `assemblies_input.tsv` — headerless 2-column TSV (`isolate<TAB>path`)
+  directly consumable by `snps.py --infile`, `gene_matrix.py --infile`,
+  and `unitigs/pipeline.py --infile`.  Only written when
+  `--assemblies-root` is provided.
+
+**Antibiotic cohort files** :
+
+Each file is a TSV with columns `biosample`, `phenotype`, `country`,
+`year`, and (optionally) `assembly_path`.  Country and year are
+preserved to support geographic- or temporal-based sample splitting
+strategies during ML evaluation.
+
+The `index.tsv` is a master summary with per-cohort sample counts and
+class balance (n_susceptible, n_resistant, n_intermediate,
+n_non_susceptible).
+
+#### Usage
+
+``` bash
+# Generate all cohorts (7 species, 207 species-antibiotic combinations)
+python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/
+
+# Filter to a single species
+python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
+    --species "Klebsiella pneumoniae"
+
+# Filter to a single species + antibiotic
+python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
+    --species "Salmonella enterica" --antibiotic tetracycline
+
+# Drop small cohorts (< 50 samples)
+python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
+    --min-samples 50
+
+# Keep only cohorts with at least 100 S and 100 R
+python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
+    --min-per-class 100
+
+# Resolve assembly paths (for HPC or local use)
+python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
+    --assemblies-root /path/to/cabbagedata/ATB_assemblies
+```
+
+| Flag | Description |
+|------|-------------|
+| `--master` | Path to the master phenotype TSV (required). |
+| `-o / --outdir` | Output directory for cohort files (required). |
+| `--species` | Restrict to a single species. |
+| `--antibiotic` | Restrict to a single antibiotic. |
+| `--min-samples` | Drop cohorts with fewer than N total samples. |
+| `--min-per-class` | Drop cohorts without at least 2 phenotype classes having >= N samples each.  Use `--min-per-class 100` to mirror the McHardy et al. benchmark threshold. |
+| `--assemblies-root` | Root of ATB assembly directory; resolves paths into each cohort file and generates `assemblies_input.tsv` per species. |
+
+------------------------------------------------------------------------
+
 ### SNP calling + SNP presence/absence matrix
 
 Requirement: snippy (bioconda install).<br/>
