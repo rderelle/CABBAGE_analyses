@@ -18,3 +18,6 @@ patterns_out/
 graph_out/
 __pycache__/
 .DS_Store
+
+# cohort outputs (regenerated from master file)
+cohorts/
