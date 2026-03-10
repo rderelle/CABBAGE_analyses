@@ -18,8 +18,6 @@ The master file containing all biosample information is `master_file_vX.tsv.gz` 
 - only considered biosample IDs with an ATB assembly
 - only considered entries with either a non-conflicting CLSI/EUCAST updated phenotype or a phenotype (if both, the updated phenotype was selected)
 
-In v1, the total number of biosample IDs is 141,415.
-
 ------------------------------------------------------------------------
 
 ### SNP calling + SNP presence/absence matrix
