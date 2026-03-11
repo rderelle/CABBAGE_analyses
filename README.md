@@ -23,84 +23,101 @@ The master file containing all biosample information is `master_file_vX.tsv.gz` 
 ### Cohort stratification (species + antibiotic)
 
 Every downstream analysis (representations, ML) is run **per species**
-because the genetic architecture of resistance varies across organisms.  Within each species, samples are further split by
-**antibiotic** to form individual prediction cohorts.
+because the genetic architecture of resistance varies across organisms.
+Within each species, samples are further split by **antibiotic** to form
+individual prediction cohorts.
 
-The `scripts/cohorts.py` module reads the master phenotype file and
-produces a directory of ready-to-use sample lists:
+The `scripts/cohorts.py` module reads the master phenotype file (v1 or
+v2, plain TSV or gzipped) and produces:
 
 ```
 cohorts/
-├── index.tsv                              # master lookup for all cohorts
+├── index.tsv                              # retained cohort summary
+├── all_combinations.tsv                   # every combo with counts + filter fate
+├── filtering_report.txt                   # step-by-step filtering narrative
 ├── Salmonella_enterica/
-│   ├── samples.tsv                        # ALL samples for this species
-│   ├── assemblies_input.tsv               # 2-col TSV for pipelines (with --assemblies-root)
-│   ├── tetracycline.tsv                   # per-drug cohort
-│   ├── trimethoprim_sulfamethoxazole.tsv
-│   └── ...
-├── Klebsiella_pneumoniae/
-│   ├── samples.tsv
-│   ├── meropenem.tsv
+│   ├── samples.tsv                        # all unique biosamples for species
+│   ├── assemblies_input.tsv               # 2-col TSV for pipelines
+│   ├── tetracycline.tsv                   # per-drug cohort (R vs S)
 │   └── ...
 └── ...
 ```
 
-**Species-level files** :
+**Species-level files** (Layer 1 — representation pipelines):
 
-- `samples.tsv` — every unique biosample for the species with metadata
-  (biosample, species, antibiotic, phenotype, country, year).
+- `samples.tsv` — every unique biosample for the species.
 - `assemblies_input.tsv` — headerless 2-column TSV (`isolate<TAB>path`)
-  directly consumable by `snps.py --infile`, `gene_matrix.py --infile`,
-  and `unitigs/pipeline.py --infile`.  Only written when
-  `--assemblies-root` is provided.
+  consumable by `snps.py --infile`, `gene_matrix.py --infile`, and
+  `unitigs/pipeline.py --infile`.  Only written when `--assemblies-root`
+  is provided.
 
-**Antibiotic cohort files** :
+**Antibiotic cohort files** (Layer 2 — ML benchmarking):
 
 Each file is a TSV with columns `biosample`, `phenotype`, `country`,
-`year`, and (optionally) `assembly_path`.  Country and year are
-preserved to support geographic- or temporal-based sample splitting
-strategies during ML evaluation.
+`year`, and (optionally) `assembly_path`.  By default, phenotypes are
+binary (susceptible / resistant only; intermediate and other classes are
+excluded).
 
-The `index.tsv` is a master summary with per-cohort sample counts and
-class balance (n_susceptible, n_resistant, n_intermediate,
-n_non_susceptible).
+**Summary files:**
+
+- `index.tsv` — retained cohorts with total counts, S/R counts,
+  PATRIC-sourced counts, unique samples, and tier (patric_baseline or
+  cabbage_enriched).
+- `all_combinations.tsv` — every species-drug combo found in the master
+  file with counts and whether it was retained or filtered out.
+- `filtering_report.txt` — step-by-step log of what was dropped at each
+  stage, per-species breakdown, and a paper-ready paragraph.
+
+#### Combination selection
+
+Species-drug combinations are selected in two tiers:
+
+1. **PATRIC baseline** (`--patric-min 500`) — combinations with >= 500
+   R+S entries sourced from PATRIC, enabling direct comparison with
+   prior benchmarks.
+2. **CABBAGE enriched** (`--include-cabbage-enriched`) — combinations
+   below the PATRIC threshold but with substantial total data in
+   CABBAGE (e.g., bedaquiline, delamanid for *M. tuberculosis*).
 
 #### Usage
 
 ``` bash
-# Generate all cohorts (7 species, 207 species-antibiotic combinations)
-python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/
-
-# Filter to a single species
-python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
-    --species "Klebsiella pneumoniae"
-
-# Filter to a single species + antibiotic
-python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
-    --species "Salmonella enterica" --antibiotic tetracycline
-
-# Drop small cohorts (< 50 samples)
-python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
-    --min-samples 50
-
-# Keep only cohorts with at least 100 S and 100 R
-python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
+# Recommended: PATRIC baseline + CABBAGE enriched, binary R vs S, min 100 per class
+python scripts/cohorts.py \
+    --master master_file_v2.tsv -o cohorts/ \
+    --binary --patric-min 500 --include-cabbage-enriched \
     --min-per-class 100
 
-# Resolve assembly paths (for HPC or local use)
-python scripts/cohorts.py --master master_file_v1.tsv -o cohorts/ \
+# Without PATRIC selection (all combos, all phenotypes)
+python scripts/cohorts.py \
+    --master master_file_v2.tsv -o cohorts/ --no-binary
+
+# Single species
+python scripts/cohorts.py \
+    --master master_file_v2.tsv -o cohorts/ \
+    --binary --species "Klebsiella pneumoniae"
+
+# With assembly path resolution
+python scripts/cohorts.py \
+    --master master_file_v2.tsv -o cohorts/ \
+    --binary --patric-min 500 --include-cabbage-enriched \
+    --min-per-class 100 \
     --assemblies-root /path/to/cabbagedata/ATB_assemblies
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--master` | Path to the master phenotype TSV (required). |
-| `-o / --outdir` | Output directory for cohort files (required). |
-| `--species` | Restrict to a single species. |
-| `--antibiotic` | Restrict to a single antibiotic. |
-| `--min-samples` | Drop cohorts with fewer than N total samples. |
-| `--min-per-class` | Drop cohorts without at least 2 phenotype classes having >= N samples each.  Use `--min-per-class 100` to mirror the McHardy et al. benchmark threshold. |
-| `--assemblies-root` | Root of ATB assembly directory; resolves paths into each cohort file and generates `assemblies_input.tsv` per species. |
+| `--master` | Master phenotype TSV or TSV.GZ (required). |
+| `-o / --outdir` | Output directory (required). |
+| `--binary / --no-binary` | Keep only R vs S (default: on). |
+| `--patric-min N` | Keep combos with >= N R+S rows in PATRIC. |
+| `--include-cabbage-enriched` | Also include combos below PATRIC threshold but with >= `--cabbage-enriched-min` total entries. |
+| `--cabbage-enriched-min N` | Minimum total R+S for CABBAGE-enriched tier (default: 500). |
+| `--min-samples N` | Drop cohorts with fewer than N total entries. |
+| `--min-per-class N` | Require >= 2 classes each with >= N entries. |
+| `--species` | Restrict to one species. |
+| `--antibiotic` | Restrict to one antibiotic. |
+| `--assemblies-root` | Resolve assembly paths and write `assemblies_input.tsv`. |
 
 ------------------------------------------------------------------------
 
