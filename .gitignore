@@ -6,6 +6,7 @@ out_snippy/
 master_file_v1.tsv
 final_matrix.tsv
 master_file_v1_copy.tsv
+master_file_v2.tsv
 
 # unitig pipeline intermediates
 */_bcalm_*/
