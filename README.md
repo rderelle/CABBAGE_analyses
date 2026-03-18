@@ -18,6 +18,11 @@ The master file containing all biosample information is `master_file_vX.tsv.gz` 
 - only considered biosample IDs with an ATB assembly
 - only considered entries with either a non-conflicting CLSI/EUCAST updated phenotype or a phenotype (if both, the updated phenotype was selected)
 
+Master file versions:
+- v2: initial set of CABBAGE entries
+- v3: filtering based on ATB species call: some species names modified and some entries removed (see log file data_filtering/log_00_change_v2_to_v3.tsv)
+- v4: filtering based on QC metrics: some entries removed (see log file data_filtering/log_01_filtering_QC_v3_v4.tsv)
+
 ------------------------------------------------------------------------
 
 ### Cohort stratification (species + antibiotic)
