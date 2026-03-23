@@ -13,7 +13,9 @@ their constituent unitigs is written to a side-car file.
 
 Output (all in --outdir):
   <prefix>.rtab                 pattern matrix  (patterns × samples, 0/1)
+  <prefix>.rtab.gz              gzipped companion of the above
   <prefix>.samples.tsv          ML-ready matrix (isolates × patterns, 0/1)
+  <prefix>.samples.tsv.gz       gzipped companion of the above
   <prefix>.pattern_map.tsv      pattern_id → unitig_id mapping
   <prefix>.pattern_stats.tsv    prevalence and size per pattern
   <prefix>.summary.txt          human-readable processing summary
@@ -25,6 +27,7 @@ import argparse
 import gzip
 import hashlib
 import re
+import shutil
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -44,6 +47,12 @@ def _open_maybe_gz(path: Path, mode: str = "rt"):
     if str(path).endswith(".gz"):
         return gzip.open(path, mode)
     return open(path, mode)
+
+
+def _gzip_companion(plain: Path, gz: Path) -> None:
+    """Compress *plain* into *gz* as a companion file."""
+    with open(plain, "rb") as f_in, gzip.open(gz, "wb") as f_out:
+        shutil.copyfileobj(f_in, f_out)
 
 
 def clean_sample_name(name: str) -> str:
@@ -125,16 +134,16 @@ def run(
     outdir.mkdir(parents=True, exist_ok=True)
     hasher = hashlib.md5 if hash_algo == "md5" else hashlib.sha1
 
-    gz = gzip_outputs
-    patterns_rtab = outdir / (f"{prefix}.rtab.gz" if gz else f"{prefix}.rtab")
-    ml_matrix_path = outdir / (f"{prefix}.samples.tsv.gz" if gz else f"{prefix}.samples.tsv")
+    patterns_rtab_plain = outdir / f"{prefix}.rtab"
+    patterns_rtab_gz = outdir / f"{prefix}.rtab.gz"
+    ml_matrix_plain = outdir / f"{prefix}.samples.tsv"
+    ml_matrix_gz = outdir / f"{prefix}.samples.tsv.gz"
     pattern_map_path = outdir / f"{prefix}.pattern_map.tsv"
     pattern_stats_path = outdir / f"{prefix}.pattern_stats.tsv"
     summary_path = outdir / f"{prefix}.summary.txt"
 
-    sparse_long_path = outdir / (
-        f"{prefix}.samples.long.tsv.gz" if gz else f"{prefix}.samples.long.tsv"
-    )
+    sparse_long_plain = outdir / f"{prefix}.samples.long.tsv"
+    sparse_long_gz = outdir / f"{prefix}.samples.long.tsv.gz"
 
     # ── pattern stores ──────────────────────────────────────────────
     sig_to_pid: Dict[str, str] = {}
@@ -221,17 +230,16 @@ def run(
             out.write(f"{pid}\t{pid_to_prev[pid]}\t{len(pid_to_unitigs[pid])}\n")
 
     # ── patterns.rtab  (patterns × samples) ─────────────────────────
-    open_fn = (lambda p: gzip.open(p, "wt")) if gz else (lambda p: open(p, "wt"))
-
-    with open_fn(patterns_rtab) as out:
+    with open(patterns_rtab_plain, "w") as out:
         out.write("pattern_id\t" + "\t".join(sample_names) + "\n")
         for pid in sorted(pid_to_bits):
             row = _unpack_bits(pid_to_bits[pid], n_samples)
             out.write(pid + "\t" + "\t".join(str(v) for v in row) + "\n")
+    _gzip_companion(patterns_rtab_plain, patterns_rtab_gz)
 
     # ── ML-ready matrix  (isolates × patterns) ──────────────────────
     pids_sorted = sorted(pid_to_bits.keys())
-    with open_fn(ml_matrix_path) as out:
+    with open(ml_matrix_plain, "w") as out:
         out.write("isolate\t" + "\t".join(pids_sorted) + "\n")
         for j, sname in enumerate(sample_names):
             row = [sname]
@@ -240,15 +248,17 @@ def run(
                 v = 1 if (b >> (j % 8)) & 1 else 0
                 row.append(str(v))
             out.write("\t".join(row) + "\n")
+    _gzip_companion(ml_matrix_plain, ml_matrix_gz)
 
     # ── optional sparse long format ─────────────────────────────────
     if write_sparse_long:
-        with open_fn(sparse_long_path) as out:
+        with open(sparse_long_plain, "w") as out:
             out.write("isolate\tpattern_id\tvalue\n")
             for pid in sorted(pid_to_bits):
                 packed = pid_to_bits[pid]
                 for j in _iter_ones(packed, n_samples):
                     out.write(f"{sample_names[j]}\t{pid}\t1\n")
+        _gzip_companion(sparse_long_plain, sparse_long_gz)
 
     # ── summary ─────────────────────────────────────────────────────
     sizes = [len(pid_to_unitigs[pid]) for pid in pid_to_unitigs]
@@ -297,8 +307,10 @@ def run(
         for k in sorted(size_counts):
             out.write(f"{k}\t{size_counts[k]}\n")
 
-    print(f"[DONE] Pattern matrix:  {patterns_rtab}")
-    print(f"[DONE] ML-ready matrix: {ml_matrix_path}")
+    ml_matrix_path = ml_matrix_gz if gzip_outputs else ml_matrix_plain
+
+    print(f"[DONE] Pattern matrix:  {patterns_rtab_plain}  (+.gz)")
+    print(f"[DONE] ML-ready matrix: {ml_matrix_plain}  (+.gz)")
     print(f"[DONE] Summary:         {summary_path}")
 
     return ml_matrix_path
