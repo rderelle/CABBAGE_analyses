@@ -27,8 +27,11 @@ import time
 from pathlib import Path
 from typing import List, Tuple
 
-from . import call as call_mod
-from . import matrix as matrix_mod
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import call as call_mod  # noqa: E402
+import matrix as matrix_mod  # noqa: E402
 
 __version__ = "2.0.0"
 
