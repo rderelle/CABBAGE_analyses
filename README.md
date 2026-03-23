@@ -47,9 +47,9 @@ cohorts/
 
 - `samples.tsv` — every unique biosample for the species.
 - `assemblies_input.tsv` — headerless 2-column TSV (`isolate<TAB>path`)
-  consumable by `snps.py --infile`, `gene_matrix.py --infile`, and
-  `unitigs/pipeline.py --infile`.  Only written when `--assemblies-root`
-  is provided.
+  consumable by `snps/pipeline.py --infile`, `gene_matrix.py --infile`,
+  and `unitigs/pipeline.py --infile`.  Only written when
+  `--assemblies-root` is provided.
 
 **Antibiotic cohort files** (Layer 2 — ML benchmarking):
 
@@ -123,53 +123,83 @@ python scripts/cohorts.py \
 
 ### SNP calling + SNP presence/absence matrix
 
-Requirement: snippy (bioconda install).<br/>
+Requirements: snippy >= 4.6 (bioconda).
 
-The SNP calling and matrix construction are performed using the script
-`snps.py` via its subcommands `call` and `matrix`.
+The SNP pipeline lives in `scripts/snps/` with three modules:
 
-##### Option A --- input as a directory (`--indir`)
+| Module | Role |
+|--------|------|
+| `call.py` | Step 1 — Run Snippy per isolate (parallel), extract TYPE=snp variants |
+| `matrix.py` | Step 2 — Build raw matrix, apply site-level filtering, collapse co-occurring SNPs |
+| `pipeline.py` | Orchestrator — runs both steps end-to-end |
 
-When `--indir` is used, assembly filenames (minus extensions) become
-sample names in the final matrix.
+**Key improvements over the original single-file `snps.py`:**
 
-``` bash
-# Step 1: SNP calling
-./snps.py call --indir assemblies/ -r ref.fa -o out_snippy -t 8
+- **Parallel Snippy execution** via `ProcessPoolExecutor` (like the unitig pipeline)
+- **Explicit TYPE=snp filter** — only true SNPs are kept; indels, MNPs, and
+  complex variants are excluded from the INFO field
+- **Site-level filtering** (`--min-present`, `--min-absent`) removes singletons
+  and near-constant sites before ML
+- **Pattern collapsing** — co-occurring SNPs with identical presence/absence
+  vectors are merged into a single pattern (same logic as unitig patterns)
+- **Summary report** + gzip companion outputs for all large files
+- **AF threshold default = 0.0** for assembly inputs — Snippy's own
+  `snps.filt.vcf` filtering is sufficient for assembled genomes
 
-# Resume SNP calling (if job stopped)
-./snps.py call --indir assemblies/ -r ref.fa -o out_snippy -t 8 --resume
-
-# Step 2: Build matrix
-./snps.py matrix --indir out_snippy/ -o final_matrix.tsv
-```
-
-##### Option B --- input as a 2-column TSV mapping file (`--infile`)
-
-If `--infile` is used, the TSV file must have **no header** and
-contain: - column 1: sample/isolate name - column 2: path to the input
-file
-
-For `call`, column 2 must point to an **assembly** file:
-
-biosample1`<TAB>`/path/to/assembly1.fas.gz\
-biosample2`<TAB>`/path/to/assembly2.fas.gz\
-biosample3`<TAB>`/path/to/assembly3.fas.gz
+#### Full pipeline (recommended)
 
 ``` bash
-# Step 1: SNP calling (from mapping file)
-./snps.py call --infile assemblies.tsv -r ref.fa -o out_snippy -t 8
-
-# Step 2: Build matrix (from mapping file)
-# Here column 2 must point to the per-isolate filtered SNP TSV files.
-./snps.py matrix --infile filtered_snps.tsv -o final_matrix.tsv
+python scripts/snps/pipeline.py \
+    --infile assemblies_input.tsv -r ref.fasta \
+    -o snp_output/ -t 64 --min-present 2 --min-absent 2
 ```
 
-Example `filtered_snps.tsv` (no header), produced after running `call`:
+`-t` is the total CPU budget.  Step 1 automatically partitions into
+parallel Snippy jobs (4 threads each by default), so `-t 64` runs 16
+isolates concurrently.
 
-biosample1`<TAB>`out_snippy/biosample1.snps.filtered.tsv\
-biosample2`<TAB>`out_snippy/biosample2.snps.filtered.tsv\
-biosample3`<TAB>`out_snippy/biosample3.snps.filtered.tsv
+Creates:
+
+```
+snp_output/
+├── calls/                         # per-isolate filtered SNP TSVs
+│   ├── SAMN1.snps.filtered.tsv
+│   └── ...
+└── matrix/
+    ├── snp_matrix.raw.tsv(.gz)    # unfiltered matrix (all sites)
+    ├── snp_matrix.tsv(.gz)        # filtered + collapsed ML-ready matrix
+    ├── snp_matrix.pattern_map.tsv # pattern_id → snp_id mapping
+    ├── snp_matrix.pattern_stats.tsv
+    └── snp_matrix.summary.txt     # processing summary
+```
+
+#### Running steps individually
+
+``` bash
+# Step 1: Parallel Snippy calling
+python scripts/snps/call.py \
+    --infile assemblies_input.tsv -r ref.fasta \
+    -o snp_output/calls -t 64 --resume
+
+# Step 2: Build matrix with filtering
+python scripts/snps/matrix.py \
+    --indir snp_output/calls -o snp_output/matrix \
+    --min-present 2 --min-absent 2
+```
+
+| Flag | Description |
+|------|-------------|
+| `--indir` / `--infile` | Assemblies directory or 2-col TSV (`isolate<TAB>path`). |
+| `-r / --ref` | Reference genome FASTA (required for `call`). |
+| `-t / --threads` | Total CPU budget (auto-partitioned for Step 1). |
+| `--freq-threshold` | AF filter on top of snps.filt.vcf (default: 0.0 for assemblies). |
+| `--include-indels` | Also keep indels/MNPs (default: SNPs only). |
+| `--min-present K` | Keep sites present in >= K samples (default: 1). |
+| `--min-absent A` | Keep sites absent in >= A samples (default: 0). |
+| `--no-collapse` | Skip pattern collapsing (keep individual SNP sites). |
+| `--resume` | Skip isolates/matrices that already exist. |
+
+
 
 ------------------------------------------------------------------------
 
@@ -188,8 +218,8 @@ Requirement: none.
 ./gene_matrix.py --infile isolates_and_paths.tsv -o gene_presence_absence.tsv
 ```
 
-Same logic for sample names with `--indir` and `--infile` as in
-`snps.py`.
+Same logic for sample names with `--indir` and `--infile` as in the
+SNP pipeline.
 
 ------------------------------------------------------------------------
 
@@ -208,7 +238,8 @@ a **direct mode** (unitig-caller only, 2 steps) and a **full mode**
 (BCALM2 + unitig-caller, 3 steps).  Both produce the same final matrix.
 Steps can also be run individually.
 
-Same `--indir` / `--infile` input logic as `snps.py` and `gene_matrix.py`.
+Same `--indir` / `--infile` input logic as the SNP and gene matrix
+pipelines.
 
 #### What are patterns?
 
