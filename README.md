@@ -353,7 +353,9 @@ not need the graph files (the feature FASTA is always written).
 ```
 unitig_output/patterns/
 ├── patterns.rtab               # pattern matrix (patterns × samples, 0/1)
+├── patterns.rtab.gz            # gzipped companion 
 ├── patterns.samples.tsv        # ML-ready matrix (isolates × patterns, 0/1)
+├── patterns.samples.tsv.gz     # gzipped companion
 ├── patterns.pattern_map.tsv    # pattern_id → constituent unitig sequences
 ├── patterns.pattern_stats.tsv  # prevalence + number of unitigs per pattern
 └── patterns.summary.txt        # human-readable processing summary
@@ -361,8 +363,8 @@ unitig_output/patterns/
 
 | File | Description |
 |------|-------------|
-| `patterns.samples.tsv` | The matrix you feed to ML.  Rows = isolates, columns = pattern IDs, values = 0/1. |
-| `patterns.rtab` | Same data transposed (patterns as rows).  Useful for tools that expect the rtab convention. |
+| `patterns.samples.tsv` (+ `.gz`)
+| `patterns.rtab` (+ `.gz`) 
 | `patterns.pattern_map.tsv` | Two columns: `pattern_id` and `unitig_id`.  Each pattern maps to one or more unitig sequences.  Use this to trace a significant pattern back to its biological components. |
 | `patterns.pattern_stats.tsv` | Three columns: `pattern_id`, `prevalence` (number of samples carrying it), `n_unitigs_in_pattern`. |
 | `patterns.summary.txt` | Filter counts, collapse statistics, pattern size distribution. |
