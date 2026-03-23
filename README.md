@@ -105,19 +105,19 @@ python scripts/cohorts.py \
     --assemblies-root /rds/general/project/cabbagedata/live/ATB_assemblies
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--master` | Master phenotype TSV or TSV.GZ (required). |
-| `-o / --outdir` | Output directory (required). |
-| `--binary / --no-binary` | Keep only R vs S (default: on). |
-| `--patric-min N` | Keep combos with >= N R+S rows in PATRIC. |
+| Flag                         | Description                                                                                    |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- |
+| `--master`                   | Master phenotype TSV or TSV.GZ (required).                                                     |
+| `-o / --outdir`              | Output directory (required).                                                                   |
+| `--binary / --no-binary`     | Keep only R vs S (default: on).                                                                |
+| `--patric-min N`             | Keep combos with >= N R+S rows in PATRIC.                                                      |
 | `--include-cabbage-enriched` | Also include combos below PATRIC threshold but with >= `--cabbage-enriched-min` total entries. |
-| `--cabbage-enriched-min N` | Minimum total R+S for CABBAGE-enriched tier (default: 500). |
-| `--min-samples N` | Drop cohorts with fewer than N total entries. |
-| `--min-per-class N` | Require >= 2 classes each with >= N entries. |
-| `--species` | Restrict to one species. |
-| `--antibiotic` | Restrict to one antibiotic. |
-| `--assemblies-root` | Resolve assembly paths and write `assemblies_input.tsv`. |
+| `--cabbage-enriched-min N`   | Minimum total R+S for CABBAGE-enriched tier (default: 500).                                    |
+| `--min-samples N`            | Drop cohorts with fewer than N total entries.                                                  |
+| `--min-per-class N`          | Require >= 2 classes each with >= N entries.                                                   |
+| `--species`                  | Restrict to one species.                                                                       |
+| `--antibiotic`               | Restrict to one antibiotic.                                                                    |
+| `--assemblies-root`          | Resolve assembly paths and write `assemblies_input.tsv`.                                       |
 
 ------------------------------------------------------------------------
 
@@ -127,11 +127,11 @@ Requirements: snippy >= 4.6 (bioconda).
 
 The SNP pipeline lives in `scripts/snps/` with three modules:
 
-| Module | Role |
-|--------|------|
-| `call.py` | Step 1 — Run Snippy per isolate (parallel), extract TYPE=snp variants |
-| `matrix.py` | Step 2 — Build raw matrix, apply site-level filtering, collapse co-occurring SNPs |
-| `pipeline.py` | Orchestrator — runs both steps end-to-end |
+| Module        | Role                                                                              |
+| ------------- | --------------------------------------------------------------------------------- |
+| `call.py`     | Step 1 — Run Snippy per isolate (parallel), extract TYPE=snp variants             |
+| `matrix.py`   | Step 2 — Build raw matrix, apply site-level filtering, collapse co-occurring SNPs |
+| `pipeline.py` | Orchestrator — runs both steps end-to-end                                         |
 
 **Key improvements over the original single-file `snps.py`:**
 
@@ -153,6 +153,8 @@ python scripts/snps/pipeline.py \
     --infile assemblies_input.tsv -r ref.fasta \
     -o snp_output/ -t 64 --min-present 2 --min-absent 2
 ```
+
+
 
 `-t` is the total CPU budget.  Step 1 automatically partitions into
 parallel Snippy jobs (4 threads each by default), so `-t 64` runs 16
@@ -187,17 +189,17 @@ python scripts/snps/matrix.py \
     --min-present 2 --min-absent 2
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--indir` / `--infile` | Assemblies directory or 2-col TSV (`isolate<TAB>path`). |
-| `-r / --ref` | Reference genome FASTA (required for `call`). |
-| `-t / --threads` | Total CPU budget (auto-partitioned for Step 1). |
-| `--freq-threshold` | AF filter on top of snps.filt.vcf (default: 0.0 for assemblies). |
-| `--include-indels` | Also keep indels/MNPs (default: SNPs only). |
-| `--min-present K` | Keep sites present in >= K samples (default: 1). |
-| `--min-absent A` | Keep sites absent in >= A samples (default: 0). |
-| `--no-collapse` | Skip pattern collapsing (keep individual SNP sites). |
-| `--resume` | Skip isolates/matrices that already exist. |
+| Flag                   | Description                                                      |
+| ---------------------- | ---------------------------------------------------------------- |
+| `--indir` / `--infile` | Assemblies directory or 2-col TSV (`isolate<TAB>path`).          |
+| `-r / --ref`           | Reference genome FASTA (required for `call`).                    |
+| `-t / --threads`       | Total CPU budget (auto-partitioned for Step 1).                  |
+| `--freq-threshold`     | AF filter on top of snps.filt.vcf (default: 0.0 for assemblies). |
+| `--include-indels`     | Also keep indels/MNPs (default: SNPs only).                      |
+| `--min-present K`      | Keep sites present in >= K samples (default: 1).                 |
+| `--min-absent A`       | Keep sites absent in >= A samples (default: 0).                  |
+| `--no-collapse`        | Skip pattern collapsing (keep individual SNP sites).             |
+| `--resume`             | Skip isolates/matrices that already exist.                       |
 
 
 
@@ -277,10 +279,10 @@ python scripts/unitigs/pipeline.py \
 
 Creates two subdirectories:
 
-| Directory                | Contents                                              |
-|--------------------------|-------------------------------------------------------|
-| `unitig_output/graph/`   | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
-| `unitig_output/patterns/`| Filtered pattern matrix (ML-ready) + metadata         |
+| Directory                 | Contents                                              |
+| ------------------------- | ----------------------------------------------------- |
+| `unitig_output/graph/`    | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
+| `unitig_output/patterns/` | Filtered pattern matrix (ML-ready) + metadata         |
 
 #### Full pipeline (with BCALM2)
 
@@ -305,11 +307,11 @@ use the full thread count for `unitig-caller`.
 
 This creates three subdirectories:
 
-| Directory                | Contents                                              |
-|--------------------------|-------------------------------------------------------|
-| `unitig_output/unitigs/` | Per-sample unitig FASTAs from BCALM2 (subfolders)     |
-| `unitig_output/graph/`   | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
-| `unitig_output/patterns/`| Filtered pattern matrix (ML-ready) + metadata         |
+| Directory                 | Contents                                              |
+| ------------------------- | ----------------------------------------------------- |
+| `unitig_output/unitigs/`  | Per-sample unitig FASTAs from BCALM2 (subfolders)     |
+| `unitig_output/graph/`    | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
+| `unitig_output/patterns/` | Filtered pattern matrix (ML-ready) + metadata         |
 
 Both modes produce the same ML-ready matrix at
 `unitig_output/patterns/patterns.samples.tsv` (isolates x patterns, 0/1
@@ -392,13 +394,13 @@ unitig_output/patterns/
 └── patterns.summary.txt        # human-readable processing summary
 ```
 
-| File | Description |
-|------|-------------|
-| `patterns.samples.tsv` (+ `.gz`)
-| `patterns.rtab` (+ `.gz`) 
-| `patterns.pattern_map.tsv` | Two columns: `pattern_id` and `unitig_id`.  Each pattern maps to one or more unitig sequences.  Use this to trace a significant pattern back to its biological components. |
-| `patterns.pattern_stats.tsv` | Three columns: `pattern_id`, `prevalence` (number of samples carrying it), `n_unitigs_in_pattern`. |
-| `patterns.summary.txt` | Filter counts, collapse statistics, pattern size distribution. |
+| File                             | Description                                                                                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `patterns.samples.tsv` (+ `.gz`) |
+| `patterns.rtab` (+ `.gz`)        |
+| `patterns.pattern_map.tsv`       | Two columns: `pattern_id` and `unitig_id`.  Each pattern maps to one or more unitig sequences.  Use this to trace a significant pattern back to its biological components. |
+| `patterns.pattern_stats.tsv`     | Three columns: `pattern_id`, `prevalence` (number of samples carrying it), `n_unitigs_in_pattern`.                                                                         |
+| `patterns.summary.txt`           | Filter counts, collapse statistics, pattern size distribution.                                                                                                             |
 
 #### Validation on new data
 
@@ -407,10 +409,10 @@ To score new isolates on the same feature space as the training set
 `--unitigs` (the training feature FASTA) but differ in the input
 population:
 
-| Mode | Input | Columns in output | Use case |
-|------|-------|-------------------|----------|
-| `--query --refs --unitigs` | New assemblies | New samples | Score new isolates on the training feature space (validation / deployment) |
-| `--query --graph --colours --unitigs` | Existing graph | Training samples | Re-query a different unitig set against the same training population |
+| Mode                                  | Input          | Columns in output | Use case                                                                   |
+| ------------------------------------- | -------------- | ----------------- | -------------------------------------------------------------------------- |
+| `--query --refs --unitigs`            | New assemblies | New samples       | Score new isolates on the training feature space (validation / deployment) |
+| `--query --graph --colours --unitigs` | Existing graph | Training samples  | Re-query a different unitig set against the same training population       |
 
 To score **new isolates**, create a plain text file listing one assembly
 path per line (not a TSV, assemblies must be decompressed):
