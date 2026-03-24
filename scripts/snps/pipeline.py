@@ -3,8 +3,8 @@
 SNP pipeline: Snippy calling -> matrix building -> site filtering.
 
 Two steps:
-  Step 1 (call)   Run Snippy per isolate in parallel, extract TYPE=snp
-                   variants, write per-isolate filtered SNP TSVs.
+  Step 1 (call)   Run Snippy per isolate in parallel, extract variants by
+                   INFO TYPE (default: snp, ins, del), write per-isolate TSVs.
   Step 2 (matrix) Combine per-isolate TSVs into a presence/absence matrix,
                    apply site-level filters (--min-present, --min-absent),
                    and optionally collapse co-occurring SNPs into patterns.
@@ -25,7 +25,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import List, Tuple
+from typing import FrozenSet, List, Tuple
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,8 +50,8 @@ def run(
     ref_path: Path,
     outdir: Path,
     threads: int = 4,
-    freq_threshold: float = 0.0,
-    snps_only: bool = True,
+    freq_threshold: float = 0.8,
+    allowed_types: FrozenSet[str] = call_mod.DEFAULT_VARIANT_TYPES,
     min_present: int = 1,
     min_absent: int = 0,
     collapse: bool = True,
@@ -82,7 +82,7 @@ def run(
         jobs=jobs,
         threads_per_job=tpj,
         freq_threshold=freq_threshold,
-        snps_only=snps_only,
+        allowed_types=allowed_types,
         keep_tmp=keep_tmp,
         resume=resume,
     )
@@ -151,10 +151,18 @@ def main() -> None:
                     help="Output root directory.")
     ap.add_argument("-t", "--threads", type=int, default=4,
                     help="Total threads (auto-partitioned for Step 1).")
-    ap.add_argument("--freq-threshold", type=float, default=0.0,
-                    help="AF filter on top of snps.filt.vcf (default: 0.0).")
-    ap.add_argument("--include-indels", action="store_true",
-                    help="Keep indels/MNPs in addition to SNPs.")
+    ap.add_argument("--freq-threshold", type=float, default=0.8,
+                    help="AF filter on top of snps.filt.vcf (default: 0.8).")
+    ap.add_argument(
+        "--only-snps", action="store_true",
+        help="Keep only TYPE=snp (default: snp, ins, del).",
+    )
+    ap.add_argument(
+        "--variant-types",
+        metavar="LIST",
+        help="Comma-separated INFO TYPE list (overrides default), e.g.\n"
+             "snp,mnp,ins,del,complex",
+    )
     ap.add_argument("--min-present", type=int, default=1,
                     help="Site filter: present in >= K samples (default: 1).")
     ap.add_argument("--min-absent", type=int, default=0,
@@ -185,13 +193,33 @@ def main() -> None:
                       file=sys.stderr)
                 sys.exit(1)
 
+    if args.only_snps and args.variant_types:
+        print("[ERROR] Use only one of --only-snps and --variant-types",
+              file=sys.stderr)
+        sys.exit(1)
+
+    if args.variant_types:
+        allowed = frozenset(
+            x.strip().lower()
+            for x in args.variant_types.split(",")
+            if x.strip()
+        )
+        if not allowed:
+            print("[ERROR] --variant-types must list at least one type",
+                  file=sys.stderr)
+            sys.exit(1)
+    elif args.only_snps:
+        allowed = call_mod.ONLY_SNPS_TYPES
+    else:
+        allowed = call_mod.DEFAULT_VARIANT_TYPES
+
     run(
         items=items,
         ref_path=args.ref,
         outdir=args.outdir,
         threads=args.threads,
         freq_threshold=args.freq_threshold,
-        snps_only=not args.include_indels,
+        allowed_types=allowed,
         min_present=args.min_present,
         min_absent=args.min_absent,
         collapse=not args.no_collapse,

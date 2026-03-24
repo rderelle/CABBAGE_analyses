@@ -12,10 +12,14 @@ VCF filtering
 -------------
 After Snippy finishes, ``snps.filt.vcf`` is parsed with two filters:
 
-  1. TYPE=snp only  -- rejects indels, MNPs, and complex variants
-  2. AF >= freq_threshold  (AO / DP from FORMAT field)
+  1. INFO ``TYPE=`` must be in the allowed set (default: snp, ins, del —
+     Snippy labels: snp, mnp, ins, del, complex).
+  2. AF >= freq_threshold  (AO / DP from FORMAT field; default 0.8)
 
-The per-isolate output is ``<outdir>/<isolate>.snps.filtered.tsv``.
+Use ``--only-snps`` for TYPE=snp only.  Override with ``--variant-types``.
+
+The per-isolate output is ``<outdir>/<isolate>.snps.filtered.tsv`` (first
+column ``snp_id`` — variant IDs ``chrom:pos:ref>alt``).
 
 Usage (standalone):
     python scripts/snps/call.py \\
@@ -32,9 +36,13 @@ import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
+
+# Default: SNPs + short indels (Snippy TYPE); excludes mnp/complex unless requested.
+DEFAULT_VARIANT_TYPES: FrozenSet[str] = frozenset({"snp", "ins", "del"})
+ONLY_SNPS_TYPES: FrozenSet[str] = frozenset({"snp"})
 
 FASTA_EXTS = (".fa", ".fasta", ".fna", ".fas")
 
@@ -131,12 +139,15 @@ def _extract_type(info: str) -> str:
 
 
 def filtered_snps_from_vcf(
-    vcf_path: Path, freq_threshold: float, *, snps_only: bool = True,
+    vcf_path: Path,
+    freq_threshold: float,
+    *,
+    allowed_types: FrozenSet[str] = DEFAULT_VARIANT_TYPES,
 ) -> Tuple[Set[str], int, int]:
-    """Parse snps.filt.vcf, return (kept_snps, total_variants, skipped_non_snp)."""
-    snps: Set[str] = set()
+    """Parse snps.filt.vcf, return (kept variant IDs, total rows, skipped TYPE)."""
+    variants: Set[str] = set()
     total_variants = 0
-    skipped_non_snp = 0
+    skipped_type = 0
 
     with open(vcf_path, "rt", errors="replace") as f:
         for line in f:
@@ -152,11 +163,10 @@ def filtered_snps_from_vcf(
             if "," in alt:
                 continue
 
-            if snps_only:
-                vtype = _extract_type(info)
-                if vtype != "snp":
-                    skipped_non_snp += 1
-                    continue
+            vtype = _extract_type(info).lower()
+            if vtype not in allowed_types:
+                skipped_type += 1
+                continue
 
             fmt_map = _parse_format_sample(fmt, sample)
             dp = _safe_int(fmt_map.get("DP"))
@@ -169,9 +179,9 @@ def filtered_snps_from_vcf(
             if af < freq_threshold:
                 continue
 
-            snps.add(f"{chrom}:{pos}:{ref}>{alt}")
+            variants.add(f"{chrom}:{pos}:{ref}>{alt}")
 
-    return snps, total_variants, skipped_non_snp
+    return variants, total_variants, skipped_type
 
 
 # ── Per-isolate worker ───────────────────────────────────────────────
@@ -184,7 +194,7 @@ def _process_isolate(
     tmp_root: Path,
     threads: int,
     freq_threshold: float,
-    snps_only: bool,
+    allowed_types: FrozenSet[str],
     keep_tmp: bool,
 ) -> Tuple[str, int, bool, str]:
     """
@@ -225,20 +235,20 @@ def _process_isolate(
     if not src_vcf.exists() or src_vcf.stat().st_size == 0:
         return (isolate, 0, False, "snps.filt.vcf missing/empty")
 
-    snps, _total, _skipped = filtered_snps_from_vcf(
-        src_vcf, freq_threshold, snps_only=snps_only,
+    variants, _total, _skipped = filtered_snps_from_vcf(
+        src_vcf, freq_threshold, allowed_types=allowed_types,
     )
 
     out_filtered.parent.mkdir(parents=True, exist_ok=True)
     with open(out_filtered, "w") as out:
         out.write("snp_id\n")
-        for s in sorted(snps):
+        for s in sorted(variants):
             out.write(s + "\n")
 
     if not keep_tmp:
         shutil.rmtree(iso_tmp_dir, ignore_errors=True)
 
-    return (isolate, len(snps), False, "")
+    return (isolate, len(variants), False, "")
 
 
 # ── Public entry point ───────────────────────────────────────────────
@@ -251,8 +261,8 @@ def run(
     threads: int = 4,
     jobs: int = 1,
     threads_per_job: int = 4,
-    freq_threshold: float = 0.0,
-    snps_only: bool = True,
+    freq_threshold: float = 0.8,
+    allowed_types: FrozenSet[str] = DEFAULT_VARIANT_TYPES,
     keep_tmp: bool = False,
     resume: bool = False,
 ) -> Path:
@@ -279,7 +289,8 @@ def run(
 
     print(f"[INFO] {len(todo)} isolates to process ({len(items) - len(todo)} skipped)")
     print(f"[INFO] Parallel jobs: {jobs}, threads/job: {threads_per_job}")
-    print(f"[INFO] Variant filter: TYPE=snp={snps_only}, AF>={freq_threshold}")
+    type_str = ",".join(sorted(allowed_types))
+    print(f"[INFO] Variant TYPE filter: {{{type_str}}}  AF>={freq_threshold}")
 
     completed = 0
     failed: List[Tuple[str, str]] = []
@@ -288,7 +299,7 @@ def run(
         for isolate, asm in todo:
             iso, n, skip, err = _process_isolate(
                 isolate, asm, ref_path, outdir, tmp_root,
-                threads_per_job, freq_threshold, snps_only, keep_tmp,
+                threads_per_job, freq_threshold, allowed_types, keep_tmp,
             )
             completed += 1
             if err:
@@ -296,7 +307,7 @@ def run(
                 print(f"[FAIL] {iso}: {err}  ({completed}/{len(todo)})")
             else:
                 tag = "SKIP" if skip else "DONE"
-                print(f"[{tag}] {iso}: {n} SNPs  ({completed}/{len(todo)})")
+                print(f"[{tag}] {iso}: {n} variants  ({completed}/{len(todo)})")
     else:
         with ProcessPoolExecutor(max_workers=jobs) as pool:
             futures = {}
@@ -304,7 +315,7 @@ def run(
                 fut = pool.submit(
                     _process_isolate,
                     isolate, asm, ref_path, outdir, tmp_root,
-                    threads_per_job, freq_threshold, snps_only, keep_tmp,
+                    threads_per_job, freq_threshold, allowed_types, keep_tmp,
                 )
                 futures[fut] = isolate
 
@@ -316,7 +327,7 @@ def run(
                     print(f"[FAIL] {iso}: {err}  ({completed}/{len(todo)})")
                 else:
                     tag = "SKIP" if skip else "DONE"
-                    print(f"[{tag}] {iso}: {n} SNPs  ({completed}/{len(todo)})")
+                    print(f"[{tag}] {iso}: {n} variants  ({completed}/{len(todo)})")
 
     if not keep_tmp and tmp_root.exists():
         shutil.rmtree(tmp_root, ignore_errors=True)
@@ -333,7 +344,7 @@ def run(
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
-        description="Step 1: Run Snippy per isolate (parallel) with TYPE=snp filtering.",
+        description="Step 1: Run Snippy per isolate (parallel) with VCF TYPE filtering.",
         formatter_class=argparse.RawTextHelpFormatter,
     )
     ap.add_argument("-V", "--version", action="version",
@@ -355,12 +366,20 @@ def main(argv: list[str] | None = None) -> None:
                     help="Parallel jobs (default: threads // threads-per-job).")
     ap.add_argument("--threads-per-job", type=int, default=4,
                     help="CPUs per Snippy instance (default: 4).")
-    ap.add_argument("--freq-threshold", type=float, default=0.0,
-                    help="Allele freq filter: AO/DP >= val (default: 0.0).\n"
-                         "For assemblies (--ctgs), Snippy's own filter is\n"
-                         "usually sufficient, so 0.0 trusts snps.filt.vcf.")
-    ap.add_argument("--include-indels", action="store_true",
-                    help="Also keep indels/MNPs (default: SNPs only).")
+    ap.add_argument("--freq-threshold", type=float, default=0.8,
+                    help="Allele freq filter: AO/DP >= val (default: 0.8).\n"
+                         "Use 0.0 to keep all passing variants (e.g. very low-coverage\n"
+                         "assembly pseudo-reads).")
+    ap.add_argument(
+        "--only-snps", action="store_true",
+        help="Keep only TYPE=snp (default: snp, ins, del).",
+    )
+    ap.add_argument(
+        "--variant-types",
+        metavar="LIST",
+        help="Override allowed INFO TYPE values, comma-separated, e.g.\n"
+             "snp,mnp,ins,del,complex.  Implies --only-snps is ignored.",
+    )
     ap.add_argument("--resume", action="store_true",
                     help="Skip isolates with existing output.")
     ap.add_argument("--keep-tmp", action="store_true",
@@ -382,6 +401,22 @@ def main(argv: list[str] | None = None) -> None:
 
     print(f"[INFO] {len(items)} assemblies, ref={args.ref.name}")
 
+    if args.only_snps and args.variant_types:
+        die("Use only one of --only-snps and --variant-types")
+
+    if args.variant_types:
+        allowed = frozenset(
+            x.strip().lower()
+            for x in args.variant_types.split(",")
+            if x.strip()
+        )
+        if not allowed:
+            die("--variant-types must list at least one type")
+    elif args.only_snps:
+        allowed = ONLY_SNPS_TYPES
+    else:
+        allowed = DEFAULT_VARIANT_TYPES
+
     run(
         items=items,
         ref_path=args.ref,
@@ -390,7 +425,7 @@ def main(argv: list[str] | None = None) -> None:
         jobs=jobs,
         threads_per_job=tpj,
         freq_threshold=args.freq_threshold,
-        snps_only=not args.include_indels,
+        allowed_types=allowed,
         keep_tmp=args.keep_tmp,
         resume=args.resume,
     )

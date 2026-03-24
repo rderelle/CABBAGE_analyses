@@ -129,22 +129,23 @@ The SNP pipeline lives in `scripts/snps/` with three modules:
 
 | Module        | Role                                                                              |
 | ------------- | --------------------------------------------------------------------------------- |
-| `call.py`     | Step 1 — Run Snippy per isolate (parallel), extract TYPE=snp variants             |
+| `call.py`     | Step 1 — Run Snippy per isolate (parallel), filter by VCF INFO `TYPE`               |
 | `matrix.py`   | Step 2 — Build raw matrix, apply site-level filtering, collapse co-occurring SNPs |
 | `pipeline.py` | Orchestrator — runs both steps end-to-end                                         |
 
 **Key improvements over the original single-file `snps.py`:**
 
 - **Parallel Snippy execution** via `ProcessPoolExecutor` (like the unitig pipeline)
-- **Explicit TYPE=snp filter** — only true SNPs are kept; indels, MNPs, and
-  complex variants are excluded from the INFO field
+- **Configurable INFO `TYPE` filter** — default keeps **snp**, **ins**, and
+  **del** (Snippy labels); use **`--only-snps`** for SNPs only, or
+  **`--variant-types`** for e.g. `mnp` / `complex`
 - **Site-level filtering** (`--min-present`, `--min-absent`) removes singletons
   and near-constant sites before ML
 - **Pattern collapsing** — co-occurring SNPs with identical presence/absence
   vectors are merged into a single pattern (same logic as unitig patterns)
 - **Summary report** + gzip companion outputs for all large files
-- **AF threshold default = 0.0** for assembly inputs — Snippy's own
-  `snps.filt.vcf` filtering is sufficient for assembled genomes
+- **AF threshold default = 0.8** (AO/DP) — use **`--freq-threshold 0.0`**
+  if you want to retain low-support calls (e.g. assembly pseudo-read mode)
 
 #### Full pipeline (recommended)
 
@@ -194,8 +195,10 @@ python scripts/snps/matrix.py \
 | `--indir` / `--infile` | Assemblies directory or 2-col TSV (`isolate<TAB>path`).          |
 | `-r / --ref`           | Reference genome FASTA (required for `call`).                    |
 | `-t / --threads`       | Total CPU budget (auto-partitioned for Step 1).                  |
-| `--freq-threshold`     | AF filter on top of snps.filt.vcf (default: 0.0 for assemblies). |
-| `--include-indels`     | Also keep indels/MNPs (default: SNPs only).                      |
+| `--freq-threshold`     | AF filter on top of snps.filt.vcf (default: **0.8**).          |
+| `--only-snps`          | Keep only `TYPE=snp` (default: snp + ins + del).                 |
+| `--variant-types LIST` | Override allowed INFO types, e.g. `snp,mnp,ins,del,complex`.   |
+|                        | (Replaces the old “keep everything” `--include-indels` mode.)    |
 | `--min-present K`      | Keep sites present in >= K samples (default: 1).                 |
 | `--min-absent A`       | Keep sites absent in >= A samples (default: 0).                  |
 | `--no-collapse`        | Skip pattern collapsing (keep individual SNP sites).             |
