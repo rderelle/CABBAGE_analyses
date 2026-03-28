@@ -7,7 +7,7 @@ pipeline on a laptop.  Produces:
     synthetic/
       representations/
         TestSpecies/
-          snps/snp_matrix.raw.tsv.gz
+          variants/snp_matrix.raw.tsv.gz
           unitigs/patterns.samples.tsv.gz
           gene_pa/gene_pa_matrix.tsv.gz
       cohorts/
@@ -69,11 +69,11 @@ def generate(out_dir: pathlib.Path) -> None:
 
     # --- feature matrices ---
     for rep_name, n_feat, prefix, sub in [
-        ("snps", N_FEATURES_SNP, "CP000001.1:", "snps/snp_matrix.raw.tsv.gz"),
+        ("variants", N_FEATURES_SNP, "CP000001.1:", "variants/snp_matrix.raw.tsv.gz"),
         ("unitigs", N_FEATURES_UNITIG, "P", "unitigs/patterns.samples.tsv.gz"),
         ("gene_pa", N_FEATURES_GPA, "gene_", "gene_pa/gene_pa_matrix.tsv.gz"),
     ]:
-        if rep_name == "snps":
+        if rep_name == "variants":
             feat_names = [f"{prefix}{1000 + i}:A>T" for i in range(n_feat)]
         elif rep_name == "unitigs":
             feat_names = [f"{prefix}{i:07d}" for i in range(1, n_feat + 1)]
@@ -151,11 +151,11 @@ def generate(out_dir: pathlib.Path) -> None:
     years2 = rng.choice(range(2010, 2024), n2)
 
     for rep_name, n_feat, prefix, sub in [
-        ("snps", 400, "CP000002.1:", "snps/snp_matrix.raw.tsv.gz"),
+        ("variants", 400, "CP000002.1:", "variants/snp_matrix.raw.tsv.gz"),
         ("unitigs", 600, "P", "unitigs/patterns.samples.tsv.gz"),
         ("gene_pa", 200, "gene_", "gene_pa/gene_pa_matrix.tsv.gz"),
     ]:
-        if rep_name == "snps":
+        if rep_name == "variants":
             feat_names = [f"{prefix}{1000 + i}:A>T" for i in range(n_feat)]
         elif rep_name == "unitigs":
             feat_names = [f"{prefix}{i:07d}" for i in range(1, n_feat + 1)]
@@ -251,8 +251,8 @@ def generate(out_dir: pathlib.Path) -> None:
 
         data:
           representations:
-            - name: snps
-              path: "{out_dir}/representations/{sp}/snps/snp_matrix.raw.tsv.gz"
+            - name: variants
+              path: "{out_dir}/representations/{sp}/variants/snp_matrix.raw.tsv.gz"
             - name: unitigs
               path: "{out_dir}/representations/{sp}/unitigs/patterns.samples.tsv.gz"
             - name: gene_pa

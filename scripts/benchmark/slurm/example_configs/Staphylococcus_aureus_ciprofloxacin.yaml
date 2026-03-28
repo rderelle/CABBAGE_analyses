@@ -13,8 +13,8 @@ experiment:
 
 data:
   representations:
-    - name: snps
-      path: "/projects/b35bt/public/mnsubuga/representations/Staphylococcus_aureus/snps/snp_matrix.raw.tsv.gz"
+    - name: variants
+      path: "/projects/b35bt/public/mnsubuga/representations/Staphylococcus_aureus/variants/snp_matrix.raw.tsv.gz"
     - name: unitigs
       path: "/projects/b35bt/public/mnsubuga/representations/Staphylococcus_aureus/unitigs/patterns/patterns.samples.tsv.gz"
   phenotype:
@@ -80,6 +80,7 @@ evaluation:
     - precision
     - recall
     - f1
+    - f1_macro
     - auroc
     - auprc
     - mcc
