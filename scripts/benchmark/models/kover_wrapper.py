@@ -175,7 +175,17 @@ class KoverModel(BaseModel):
         try:
             self._write_kover_data(X, y)
             self._run_kover_pipeline()
-        except (FileNotFoundError, subprocess.CalledProcessError, OSError) as e:
+        except subprocess.CalledProcessError as e:
+            log.error(
+                "Kover container command failed (exit %s).\n  cmd: %s\n  stdout: %s\n  stderr: %s",
+                e.returncode,
+                " ".join(e.cmd) if isinstance(e.cmd, list) else e.cmd,
+                (e.stdout or "")[-2000:],
+                (e.stderr or "")[-2000:],
+            )
+            log.warning("Using fallback predictor for this fold.")
+            self._fit_fallback(X, y)
+        except (FileNotFoundError, OSError) as e:
             log.warning("Kover container not available (%s). Using fallback predictor.", e)
             self._fit_fallback(X, y)
 
@@ -260,7 +270,8 @@ class KoverModel(BaseModel):
             "--output", self._container_path(ds_name),
             "--progress",
         ])
-        log.info("Kover dataset create ...")
+        log.info("Kover dataset create (tmp=%s, matrix features=%d) ...",
+                 self._tmp_dir, len(self._feature_names))
         subprocess.run(create_cmd, check=True, capture_output=True, text=True, timeout=600)
 
         # 2. Split dataset (Kover needs a split even for bound selection)
