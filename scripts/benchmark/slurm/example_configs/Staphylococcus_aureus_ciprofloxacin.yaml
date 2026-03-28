@@ -14,7 +14,7 @@ experiment:
 data:
   representations:
     - name: variants
-      path: "/path/to/cabbage_workspace/representations/Staphylococcus_aureus/variants/snp_matrix.raw.tsv.gz"
+      path: "/path/to/cabbage_workspace/representations/Staphylococcus_aureus/variants/matrix/snp_matrix.raw.tsv.gz"
     - name: unitigs
       path: "/path/to/cabbage_workspace/representations/Staphylococcus_aureus/unitigs/patterns/patterns.samples.tsv.gz"
   phenotype:
@@ -22,10 +22,10 @@ data:
     label_column: "phenotype"
     positive_class: "resistant"
   clusters:
-    path: "/path/to/cabbage_workspace/clustering/Staphylococcus_aureus/poppunk_clusters.csv"
+    path: "/path/to/cabbage_workspace/clustering/Staphylococcus_aureus/poppunk_clusters/poppunk_clusters_clusters.csv"
 
 cv:
-  n_folds: 10
+  n_folds: 2
   strategies:
     - random
     - lineage_aware
@@ -72,7 +72,7 @@ models:
       p: "0.1 1.0 10.0"
       hp_choice: "bound"
       scm_model_type: "conjunction disjunction"
-      n_cpu: 8
+      n_cpu: 72
 
 evaluation:
   metrics:
