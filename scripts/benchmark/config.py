@@ -26,6 +26,15 @@ VALID_RESAMPLING = {None, "smote", "undersample"}
 
 @dataclass
 class RepresentationConfig:
+    """
+    One genomic feature matrix for benchmarking.
+
+    ``name`` is arbitrary but is written to ``master_log.tsv`` and plots as the
+    ``representation`` column — use it consistently (e.g. ``variants`` for the
+    SNP/indel matrix from the variants output folder, ``unitigs``, ``gene_pa``).
+    Legacy configs may still use ``name: snps`` with a path under ``snps/``;
+    the loader treats all matrices the same (sample × feature TSV).
+    """
     name: str
     path: str
 

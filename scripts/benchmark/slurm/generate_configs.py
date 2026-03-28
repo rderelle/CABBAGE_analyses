@@ -3,6 +3,11 @@
 Generate experiment YAML configs for all species-drug-representation
 combinations from the cohorts/index.tsv file.
 
+Looks for the variant presence/absence matrix under
+``{species}/variants/snp_matrix.raw.tsv.gz`` first, then falls back to the
+legacy ``{species}/snps/`` layout.  The YAML ``name`` is ``variants`` or
+``snps`` accordingly so logs and plots match the folder you use.
+
 Usage:
     python generate_configs.py \
         --index cohorts/index.tsv \
@@ -83,8 +88,17 @@ def generate(
             drug_safe = antibiotic.replace("/", "_").replace(" ", "_").lower()
 
             reps = []
-            for rep_name, sub_path in [
+            # Variant matrix (SNPs + indels by default): prefer .../variants/, else legacy .../snps/
+            variant_subpaths = [
+                ("variants", f"{species_dir}/variants/snp_matrix.raw.tsv.gz"),
                 ("snps", f"{species_dir}/snps/snp_matrix.raw.tsv.gz"),
+            ]
+            for rep_name, sub_path in variant_subpaths:
+                full = rep_dir / sub_path
+                if full.exists():
+                    reps.append({"name": rep_name, "path": str(full)})
+                    break
+            for rep_name, sub_path in [
                 ("unitigs", f"{species_dir}/unitigs/patterns.samples.tsv.gz"),
                 ("gene_pa", f"{species_dir}/gene_pa/gene_pa_matrix.tsv.gz"),
             ]:
@@ -150,7 +164,7 @@ def generate(
                 "models": run_models,
                 "evaluation": {
                     "metrics": [
-                        "accuracy", "precision", "recall", "f1",
+                        "accuracy", "precision", "recall", "f1", "f1_macro",
                         "auroc", "auprc", "mcc", "specificity",
                     ],
                     "resampling": None,
