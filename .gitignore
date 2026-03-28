@@ -29,3 +29,12 @@ viz_data/
 # snp pipeline intermediates
 snp_test_output/
 */_snippy_tmp/
+
+# benchmark pipeline outputs
+results/
+scripts/benchmark/testdata/synthetic/
+scripts/benchmark/testdata/
+
+representations/Staphylococcus_aureus/
+
+clustering/Staphylococcus_aureus/
