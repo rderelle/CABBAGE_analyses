@@ -111,7 +111,7 @@ def generate(
 
             cluster_path = (
                 cluster_dir / species_dir
-                / "poppunk_clusters_clusters" / "poppunk_clusters_clusters.csv"
+                / "poppunk_clusters" / "poppunk_clusters_clusters.csv"
             )
             clusters_cfg = None
             if cluster_path.exists():
