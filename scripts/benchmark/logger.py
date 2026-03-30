@@ -3,12 +3,19 @@ Structured logging for the AMR benchmark pipeline.
 
 Maintains an append-only master_log.tsv with one row per fold, and
 writes per-run artifacts (predictions, fold indices, config snapshot).
+
+Concurrency safety: during a run, fold rows are written to a per-run
+log file (``run_logs/{run_id}.tsv``).  At experiment end the caller
+invokes ``flush_to_master()`` which appends those rows to
+``master_log.tsv`` under an exclusive file lock, so parallel Slurm
+jobs sharing the same ``results_dir`` cannot corrupt the master.
 """
 
 from __future__ import annotations
 
 import csv
 import datetime
+import fcntl
 import json
 import logging
 import pathlib
@@ -51,6 +58,13 @@ class BenchmarkLogger:
         self.run_id = run_id or generate_run_id()
         self.master_log = results_dir / "master_log.tsv"
         _ensure_master_log(self.master_log)
+
+        run_logs_dir = results_dir / "run_logs"
+        run_logs_dir.mkdir(parents=True, exist_ok=True)
+        self._run_log = run_logs_dir / f"{self.run_id}.tsv"
+        with open(self._run_log, "w", newline="") as fh:
+            writer = csv.writer(fh, delimiter="\t")
+            writer.writerow(MASTER_LOG_COLUMNS)
 
     def run_dir(
         self,
@@ -106,7 +120,7 @@ class BenchmarkLogger:
                    "auroc", "auprc", "mcc", "specificity"]:
             row[m] = f"{metrics.get(m, float('nan')):.4f}"
 
-        with open(self.master_log, "a", newline="") as fh:
+        with open(self._run_log, "a", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=MASTER_LOG_COLUMNS, delimiter="\t")
             writer.writerow(row)
 
@@ -143,3 +157,36 @@ class BenchmarkLogger:
         import yaml
         with open(out, "w") as fh:
             yaml.dump(raw_config, fh, default_flow_style=False)
+
+    def flush_to_master(self) -> None:
+        """Append per-run log rows to master_log.tsv under an exclusive lock.
+
+        The per-run file (``run_logs/{run_id}.tsv``) is kept as a backup.
+        """
+        if not self._run_log.exists():
+            return
+
+        with open(self._run_log, "r", newline="") as src:
+            reader = csv.reader(src, delimiter="\t")
+            next(reader, None)  # skip header
+            data_rows = list(reader)
+
+        if not data_rows:
+            return
+
+        _ensure_master_log(self.master_log)
+
+        with open(self.master_log, "a", newline="") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                writer = csv.writer(fh, delimiter="\t")
+                for row in data_rows:
+                    writer.writerow(row)
+                fh.flush()
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+        log.info(
+            "Flushed %d fold rows to %s (backup: %s)",
+            len(data_rows), self.master_log, self._run_log,
+        )

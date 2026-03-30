@@ -183,6 +183,9 @@ def run_experiment(
                         fold_number=fold_idx,
                     )
 
+                    if hasattr(model, "save_artifacts"):
+                        model.save_artifacts(run_path, fold=fold_idx)
+
                     log.info(
                         "      Fold %d: F1=%.3f  AUC=%.3f  MCC=%.3f  (%.1fs)",
                         fold_idx,
@@ -205,5 +208,6 @@ def run_experiment(
                     agg.get("mcc", {}).get("std", float("nan")),
                 )
 
+    logger.flush_to_master()
     log.info("=== Experiment complete: %s ===", run_id)
     return run_id
