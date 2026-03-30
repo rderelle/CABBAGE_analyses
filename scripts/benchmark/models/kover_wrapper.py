@@ -153,6 +153,7 @@ class KoverModel(BaseModel):
         self._learned_model_type: Optional[str] = None
         self._learned_rules: List[dict] = []
         self._feature_names: List[str] = []
+        self._padded_to_original: Dict[str, str] = {}
         self._results_json_data: Optional[dict] = None
         self._random_seed: int = self.params.get("random_seed", 42)
 
@@ -210,23 +211,59 @@ class KoverModel(BaseModel):
             return self._results_json_data.get("metrics", {})
         return None
 
+    def save_artifacts(self, run_path: Path, fold: int) -> None:
+        """Persist Kover rules and internal metrics to the run directory."""
+        if not self._learned_rules:
+            return
+        artifact = {
+            "fold": fold,
+            "model_type": self._learned_model_type,
+            "rules": self._learned_rules,
+        }
+        if self._results_json_data:
+            artifact["kover_metrics"] = self._results_json_data.get("metrics", {})
+
+        out = run_path / f"kover_rules_fold{fold}.json"
+        with open(out, "w") as fh:
+            json.dump(artifact, fh, indent=2, default=str)
+        log.debug("Saved Kover rules to %s", out)
+
     # ── Data preparation ──
 
     def _write_kover_data(self, X, y) -> None:
-        """Write training data in Kover's transposed TSV format."""
+        """Write training data in Kover's transposed TSV format.
+
+        Kover's ``get_kmer_count`` infers the row count from file size,
+        assuming every data line is the same byte length.  When feature
+        names differ in length (e.g. variant locus strings) this fails.
+        We pad all names to equal length with ``_`` and keep a mapping
+        so learned rules can be translated back to original names.
+        """
         from scipy import sparse
         X_dense = X.toarray() if sparse.issparse(X) else np.asarray(X)
         n_samples, n_features = X_dense.shape
 
         sample_ids = [f"s{i}" for i in range(n_samples)]
 
+        raw_names = [
+            self._feature_names[fi] if fi < len(self._feature_names) else f"f{fi}"
+            for fi in range(n_features)
+        ]
+        max_len = max(len(n) for n in raw_names) if raw_names else 1
+        self._padded_to_original = {}
+        padded_names: List[str] = []
+        for name in raw_names:
+            padded = name.ljust(max_len, "_")
+            padded_names.append(padded)
+            self._padded_to_original[padded] = name
+
         matrix_path = Path(self._tmp_dir) / "kover_matrix.tsv"
         with open(matrix_path, "w") as fh:
-            fh.write("kmers\t" + "\t".join(sample_ids) + "\n")
+            header = "kmers\t" + "\t".join(sample_ids) + "\n"
+            fh.write(header)
             for fi in range(n_features):
-                feat_name = self._feature_names[fi] if fi < len(self._feature_names) else f"f{fi}"
                 row = "\t".join(str(int(X_dense[si, fi])) for si in range(n_samples))
-                fh.write(f"{feat_name}\t{row}\n")
+                fh.write(f"{padded_names[fi]}\t{row}\n")
 
         metadata_path = Path(self._tmp_dir) / "kover_metadata.tsv"
         with open(metadata_path, "w") as fh:
@@ -324,12 +361,16 @@ class KoverModel(BaseModel):
         )
         log.debug("Kover stdout:\n%s", result.stdout[-2000:] if len(result.stdout) > 2000 else result.stdout)
 
-        # 4. Parse results
+        # 4. Parse results and unpad feature names
         results_json = Path(self._tmp_dir) / results_dir / "results.json"
         if results_json.exists():
             self._learned_model_type, self._learned_rules = _parse_kover_rules(results_json)
             with open(results_json) as fh:
                 self._results_json_data = json.load(fh)
+            for rule in self._learned_rules:
+                rule["feature"] = self._padded_to_original.get(
+                    rule["feature"], rule["feature"]
+                )
             log.info(
                 "Kover learned %d rules (%s): %s",
                 len(self._learned_rules),
