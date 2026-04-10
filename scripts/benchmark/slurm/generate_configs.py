@@ -88,9 +88,12 @@ def generate(
             drug_safe = antibiotic.replace("/", "_").replace(" ", "_").lower()
 
             reps = []
-            # Variant matrix (SNPs + indels by default): prefer .../variants/, else legacy .../snps/
+            # Variant matrix (SNPs + indels): check matrix/ subdir first,
+            # then flat layout, for both variants/ and legacy snps/.
             variant_subpaths = [
+                ("variants", f"{species_dir}/variants/matrix/snp_matrix.raw.tsv.gz"),
                 ("variants", f"{species_dir}/variants/snp_matrix.raw.tsv.gz"),
+                ("snps", f"{species_dir}/snps/matrix/snp_matrix.raw.tsv.gz"),
                 ("snps", f"{species_dir}/snps/snp_matrix.raw.tsv.gz"),
             ]
             for rep_name, sub_path in variant_subpaths:
@@ -98,8 +101,17 @@ def generate(
                 if full.exists():
                     reps.append({"name": rep_name, "path": str(full)})
                     break
+            # Unitigs: check patterns/ subdir first, then flat layout.
+            unitig_subpaths = [
+                f"{species_dir}/unitigs/patterns/patterns.samples.tsv.gz",
+                f"{species_dir}/unitigs/patterns.samples.tsv.gz",
+            ]
+            for sub_path in unitig_subpaths:
+                full = rep_dir / sub_path
+                if full.exists():
+                    reps.append({"name": "unitigs", "path": str(full)})
+                    break
             for rep_name, sub_path in [
-                ("unitigs", f"{species_dir}/unitigs/patterns.samples.tsv.gz"),
                 ("gene_pa", f"{species_dir}/gene_pa/gene_pa_matrix.tsv.gz"),
             ]:
                 full = rep_dir / sub_path
