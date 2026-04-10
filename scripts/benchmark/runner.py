@@ -7,6 +7,10 @@ the config, it:
   2. Generates or loads CV folds
   3. Trains and evaluates the model per fold
   4. Logs metrics, predictions, and artifacts
+
+With ``resume=True`` the runner detects previously completed folds from
+output directories and skips them, enabling incremental runs and job
+chaining across Slurm time-limit boundaries.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from __future__ import annotations
 import logging
 import pathlib
 import time
-from typing import Optional
+from typing import Optional, Set
 
 import numpy as np
 
@@ -22,7 +26,11 @@ from scipy import sparse
 
 from . import data_loader, evaluate, fold_generator
 from .config import ExperimentConfig
-from .logger import BenchmarkLogger
+from .logger import (
+    BenchmarkLogger,
+    discard_incomplete_folds,
+    find_existing_run,
+)
 from .models.registry import get_model
 
 # trigger auto-registration of all model wrappers
@@ -67,15 +75,24 @@ def run_experiment(
     results_dir: pathlib.Path,
     variance_threshold: float = 0.0,
     run_id: Optional[str] = None,
+    resume: bool = False,
 ) -> str:
     """
     Run the full benchmark experiment.
+
+    Parameters
+    ----------
+    resume : bool
+        When True, scan the output tree for previously completed folds and
+        skip them.  Partial (killed mid-fold) predictions are cleaned up
+        automatically.  New combos get the current *run_id*; resumed
+        combos reuse their existing *run_id*.
 
     Returns the run_id used for logging.
     """
     logger = BenchmarkLogger(results_dir, run_id=run_id)
     run_id = logger.run_id
-    log.info("=== Experiment '%s' | run_id=%s ===", cfg.name, run_id)
+    log.info("=== Experiment '%s' | run_id=%s | resume=%s ===", cfg.name, run_id, resume)
 
     for rep in cfg.representations:
         log.info("--- Representation: %s ---", rep.name)
@@ -101,6 +118,42 @@ def run_experiment(
             for model_cfg in cfg.models:
                 log.info("    Model: %s", model_cfg.name)
 
+                # -- resume logic: detect completed folds --
+                completed_folds: Set[int] = set()
+                effective_run_id = run_id
+
+                if resume:
+                    prev_run_id, prev_done = find_existing_run(
+                        results_dir,
+                        cfg.species, cfg.antibiotic, rep.name,
+                        model_cfg.name, cv_strat,
+                        n_folds=cfg.n_folds,
+                    )
+                    if prev_done and len(prev_done) == cfg.n_folds:
+                        log.info(
+                            "      SKIP %s|%s|%s: all %d folds complete (run %s)",
+                            rep.name, model_cfg.name, cv_strat,
+                            cfg.n_folds, prev_run_id,
+                        )
+                        continue
+                    if prev_run_id and prev_done:
+                        completed_folds = prev_done
+                        effective_run_id = prev_run_id
+                        # Clean up any partial fold rows
+                        prev_pred = (
+                            results_dir / cfg.species / cfg.antibiotic
+                            / rep.name / model_cfg.name / cv_strat
+                            / prev_run_id / "predictions.csv"
+                        )
+                        discard_incomplete_folds(prev_pred, completed_folds)
+                        log.info(
+                            "      RESUME %s|%s|%s from run %s: folds %s done, "
+                            "running remaining",
+                            rep.name, model_cfg.name, cv_strat,
+                            prev_run_id, sorted(completed_folds),
+                        )
+                        logger.resume_run_log(effective_run_id)
+
                 run_path = logger.run_dir(
                     cfg.species, cfg.antibiotic, rep.name,
                     model_cfg.name, cv_strat,
@@ -115,6 +168,10 @@ def run_experiment(
                 fold_metrics = []
 
                 for fold_idx, (train_idx, test_idx) in enumerate(folds):
+                    if fold_idx in completed_folds:
+                        log.info("      Fold %d: SKIP (already complete)", fold_idx)
+                        continue
+
                     X_train, y_train = X[train_idx], y[train_idx]
                     X_test, y_test = X[test_idx], y[test_idx]
                     fold_features = features
@@ -195,18 +252,19 @@ def run_experiment(
                         train_time,
                     )
 
-                agg = evaluate.aggregate_fold_metrics(fold_metrics)
-                log.info(
-                    "    %s | %s | %s  =>  "
-                    "F1=%.3f±%.3f  AUC=%.3f±%.3f  MCC=%.3f±%.3f",
-                    rep.name, cv_strat, model_cfg.name,
-                    agg.get("f1", {}).get("mean", float("nan")),
-                    agg.get("f1", {}).get("std", float("nan")),
-                    agg.get("auroc", {}).get("mean", float("nan")),
-                    agg.get("auroc", {}).get("std", float("nan")),
-                    agg.get("mcc", {}).get("mean", float("nan")),
-                    agg.get("mcc", {}).get("std", float("nan")),
-                )
+                if fold_metrics:
+                    agg = evaluate.aggregate_fold_metrics(fold_metrics)
+                    log.info(
+                        "    %s | %s | %s  =>  "
+                        "F1=%.3f±%.3f  AUC=%.3f±%.3f  MCC=%.3f±%.3f",
+                        rep.name, cv_strat, model_cfg.name,
+                        agg.get("f1", {}).get("mean", float("nan")),
+                        agg.get("f1", {}).get("std", float("nan")),
+                        agg.get("auroc", {}).get("mean", float("nan")),
+                        agg.get("auroc", {}).get("std", float("nan")),
+                        agg.get("mcc", {}).get("mean", float("nan")),
+                        agg.get("mcc", {}).get("std", float("nan")),
+                    )
 
     logger.flush_to_master()
     log.info("=== Experiment complete: %s ===", run_id)

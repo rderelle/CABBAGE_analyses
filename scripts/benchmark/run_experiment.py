@@ -50,6 +50,13 @@ def main() -> None:
         help="Override the auto-generated run ID",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        default=False,
+        help="Resume from previous run: skip already-completed folds and "
+             "combos, reuse existing run_ids where applicable.",
+    )
+    parser.add_argument(
         "--log-level",
         default="INFO",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -71,6 +78,7 @@ def main() -> None:
         results_dir=results_dir,
         variance_threshold=args.variance_threshold,
         run_id=args.run_id,
+        resume=args.resume,
     )
 
     print(f"\nBenchmark complete. run_id={run_id}")
