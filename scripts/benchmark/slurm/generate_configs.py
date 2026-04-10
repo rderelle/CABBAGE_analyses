@@ -52,6 +52,13 @@ EXTERNAL_MODELS = {
                       "cache_dir": "",
                       "antibiotic": "",
                   }},
+    "amrrules": {"name": "amrrules", "type": "external",
+                 "params": {
+                     "cache_dir": "",
+                     "antibiotic": "",
+                     "drug_class": "",
+                     "prediction_mode": "clinical_category",
+                 }},
 }
 
 
@@ -61,10 +68,11 @@ def generate(
     cluster_dir: pathlib.Path,
     out_dir: pathlib.Path,
     models: List[dict] | None = None,
-    n_folds: int = 10,
-    seed: int = 42,
+    n_folds: int = 5,
+    seed: int = 700,
     include_externals: List[str] | None = None,
     resfinder_cache_root: str = "",
+    amrrules_cache_root: str = "",
     kover_sif: str = "~/sif-images/kover.sif",
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -152,6 +160,12 @@ def generate(
                             )
                     elif ext_name == "kover":
                         ext["params"]["sif_path"] = kover_sif
+                    elif ext_name == "amrrules":
+                        ext["params"]["antibiotic"] = drug_safe
+                        if amrrules_cache_root:
+                            ext["params"]["cache_dir"] = str(
+                                pathlib.Path(amrrules_cache_root) / species_dir
+                            )
                     run_models.append(ext)
 
             config = {
@@ -203,12 +217,17 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--include-externals", nargs="*", default=None,
-        help="External models to include (choices: kover, resfinder). "
-             "E.g. --include-externals kover resfinder",
+        help="External models to include (choices: kover, resfinder, amrrules). "
+             "E.g. --include-externals kover resfinder amrrules",
     )
     parser.add_argument(
         "--resfinder-cache-root", default="",
         help="Root dir for ResFinder pre-run caches. "
+             "Per-species sub-dirs are appended automatically.",
+    )
+    parser.add_argument(
+        "--amrrules-cache-root", default="",
+        help="Root dir for AMRrules pre-run caches. "
              "Per-species sub-dirs are appended automatically.",
     )
     parser.add_argument(
@@ -226,6 +245,7 @@ def main():
         seed=args.seed,
         include_externals=args.include_externals,
         resfinder_cache_root=args.resfinder_cache_root,
+        amrrules_cache_root=args.amrrules_cache_root,
         kover_sif=args.kover_sif,
     )
 

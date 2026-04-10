@@ -37,6 +37,7 @@ from .models.registry import get_model
 from .models import sklearn_models as _  # noqa: F401
 from .models import resfinder_wrapper as __  # noqa: F401
 from .models import kover_wrapper as ___  # noqa: F401
+from .models import amrrules_wrapper as ____  # noqa: F401
 
 log = logging.getLogger(__name__)
 
