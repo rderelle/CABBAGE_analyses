@@ -121,6 +121,7 @@ def generate(
                     break
             for rep_name, sub_path in [
                 ("gene_pa", f"{species_dir}/gene_pa/gene_pa_matrix.tsv.gz"),
+                ("gene_cn", f"{species_dir}/gene_cn/gene_cn_matrix.tsv.gz"),
             ]:
                 full = rep_dir / sub_path
                 if full.exists():
