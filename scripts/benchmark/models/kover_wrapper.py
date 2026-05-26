@@ -28,9 +28,19 @@ Config params (passed in YAML under models.params):
   scm_model_type    : "conjunction disjunction"    (default: "conjunction disjunction")
   max_depth         : CART max depth               (default: 20)
   n_cpu             : CPUs for Kover CV            (default: 4)
+  timeout_create    : seconds for ``kover dataset create`` (default: 14400 = 4h)
+  timeout_split     : seconds for ``kover dataset split``  (default: 3600  = 1h)
+  timeout_learn     : seconds for ``kover learn``          (default: 28800 = 8h)
   feature_names     : injected by runner at fit()
   sample_ids_train  : injected by runner at fit()
   sample_ids_test   : injected by runner at fit()
+
+Timeouts.  Kover's TSV → HDF5 ingestion (``dataset create``) scales
+roughly linearly with ``n_samples * n_features``.  For our largest
+unitig representations (~1.5M features × 14k samples) the create step
+can run well past an hour, so the defaults above are intentionally
+generous and stay comfortably inside a 24h Slurm wall-clock.  Override
+on a per-experiment basis from the YAML config when needed.
 """
 
 from __future__ import annotations
@@ -45,6 +55,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from scipy import sparse
 
 from .base import BaseModel
 from .registry import register
@@ -149,6 +160,9 @@ class KoverModel(BaseModel):
         self._scm_types = self.params.get("scm_model_type", "conjunction disjunction")
         self._max_depth = self.params.get("max_depth", 20)
         self._n_cpu = self.params.get("n_cpu", 4)
+        self._timeout_create = int(self.params.get("timeout_create", 14400))
+        self._timeout_split = int(self.params.get("timeout_split", 3600))
+        self._timeout_learn = int(self.params.get("timeout_learn", 28800))
 
         self._learned_model_type: Optional[str] = None
         self._learned_rules: List[dict] = []
@@ -164,6 +178,14 @@ class KoverModel(BaseModel):
         """
         Prepare Kover input from training data, run Kover, parse rules.
         Falls back to heuristic if container is unavailable.
+
+        The per-fold ``tmp_dir`` (which holds the multi-GB transposed TSV
+        and the Kover dataset.kover archive) is always removed before
+        returning, even on failure or fallback.  Without this every fold
+        leaks ~20 GB of node-local SSD and previously caused job-level
+        ENOSPC errors after a few folds on wide unitig matrices.  Rules
+        and metrics survive the cleanup because they are parsed into
+        ``self._learned_rules`` / ``self._results_json_data`` first.
         """
         if "random_seed" in kwargs:
             self._random_seed = kwargs["random_seed"]
@@ -174,21 +196,38 @@ class KoverModel(BaseModel):
         self._tmp_dir = tempfile.mkdtemp(prefix="kover_")
 
         try:
-            self._write_kover_data(X, y)
-            self._run_kover_pipeline()
-        except subprocess.CalledProcessError as e:
-            log.error(
-                "Kover container command failed (exit %s).\n  cmd: %s\n  stdout: %s\n  stderr: %s",
-                e.returncode,
-                " ".join(e.cmd) if isinstance(e.cmd, list) else e.cmd,
-                (e.stdout or "")[-2000:],
-                (e.stderr or "")[-2000:],
-            )
-            log.warning("Using fallback predictor for this fold.")
-            self._fit_fallback(X, y)
-        except (FileNotFoundError, OSError) as e:
-            log.warning("Kover container not available (%s). Using fallback predictor.", e)
-            self._fit_fallback(X, y)
+            try:
+                self._write_kover_data(X, y)
+                self._run_kover_pipeline()
+            except subprocess.CalledProcessError as e:
+                # ``stdout`` / ``stderr`` are None when we stream to file
+                # (the new default).  Tail the per-step log instead.
+                cmd_str = " ".join(e.cmd) if isinstance(e.cmd, list) else str(e.cmd)
+                tail = self._tail_step_logs()
+                log.error(
+                    "Kover container command failed (exit %s).\n  cmd: %s\n  log tail:\n%s",
+                    e.returncode, cmd_str, tail,
+                )
+                log.warning("Using fallback predictor for this fold.")
+                self._fit_fallback(X, y)
+            except subprocess.TimeoutExpired as e:
+                tail = self._tail_step_logs()
+                log.error(
+                    "Kover step timed out after %ss.\n  cmd: %s\n  log tail:\n%s",
+                    e.timeout,
+                    " ".join(e.cmd) if isinstance(e.cmd, list) else str(e.cmd),
+                    tail,
+                )
+                log.warning("Using fallback predictor for this fold.")
+                self._fit_fallback(X, y)
+            except (FileNotFoundError, OSError) as e:
+                log.warning("Kover container not available (%s). Using fallback predictor.", e)
+                self._fit_fallback(X, y)
+        finally:
+            try:
+                shutil.rmtree(self._tmp_dir, ignore_errors=True)
+            except Exception:  # noqa: BLE001 - cleanup must never fail the run
+                log.debug("Could not remove kover tmp_dir %s", self._tmp_dir)
 
     def predict(self, X, **kwargs) -> np.ndarray:
         if self._learned_rules:
@@ -238,32 +277,60 @@ class KoverModel(BaseModel):
         names differ in length (e.g. variant locus strings) this fails.
         We pad all names to equal length with ``_`` and keep a mapping
         so learned rules can be translated back to original names.
-        """
-        from scipy import sparse
-        X_dense = X.toarray() if sparse.issparse(X) else np.asarray(X)
-        n_samples, n_features = X_dense.shape
 
+        Memory note.  An earlier version called ``X.toarray()`` here,
+        which on a 14k-sample × 730k-feature unitigs matrix materialised
+        a ~10 GiB int8 dense ndarray and was a primary contributor to
+        Slurm OOM kills.  We now stream feature-by-feature off a CSC
+        view of the sparse matrix and reuse a single ``int8`` scratch
+        buffer of length ``n_samples`` (~14 KiB).  Peak overhead drops
+        from O(n_samples * n_features) to O(n_samples + nnz).
+        """
+        n_samples, n_features = X.shape
         sample_ids = [f"s{i}" for i in range(n_samples)]
 
         raw_names = [
             self._feature_names[fi] if fi < len(self._feature_names) else f"f{fi}"
             for fi in range(n_features)
         ]
-        max_len = max(len(n) for n in raw_names) if raw_names else 1
-        self._padded_to_original = {}
-        padded_names: List[str] = []
-        for name in raw_names:
-            padded = name.ljust(max_len, "_")
-            padded_names.append(padded)
-            self._padded_to_original[padded] = name
+        max_len = max((len(n) for n in raw_names), default=1)
+        padded_names: List[str] = [name.ljust(max_len, "_") for name in raw_names]
+        self._padded_to_original = {p: r for p, r in zip(padded_names, raw_names)}
 
         matrix_path = Path(self._tmp_dir) / "kover_matrix.tsv"
-        with open(matrix_path, "w") as fh:
-            header = "kmers\t" + "\t".join(sample_ids) + "\n"
-            fh.write(header)
-            for fi in range(n_features):
-                row = "\t".join(str(int(X_dense[si, fi])) for si in range(n_samples))
-                fh.write(f"{padded_names[fi]}\t{row}\n")
+        header = "kmers\t" + "\t".join(sample_ids) + "\n"
+
+        if sparse.issparse(X):
+            # CSC gives O(1) column slicing; conversion is cheap (same nnz)
+            # and avoids ever holding a dense view of the full matrix.
+            Xc = X.tocsc(copy=False)
+            indptr = Xc.indptr
+            indices = Xc.indices
+            data = Xc.data
+            buf = np.zeros(n_samples, dtype=np.int8)
+            with open(matrix_path, "w") as fh:
+                fh.write(header)
+                for fi in range(n_features):
+                    start, end = indptr[fi], indptr[fi + 1]
+                    buf.fill(0)
+                    if end > start:
+                        buf[indices[start:end]] = data[start:end]
+                    # ``tolist()`` returns native Python ints, sidestepping
+                    # any numpy-version quirks in str.join over numpy arrays.
+                    fh.write(padded_names[fi])
+                    fh.write("\t")
+                    fh.write("\t".join(map(str, buf.tolist())))
+                    fh.write("\n")
+        else:
+            Xd = np.asarray(X)
+            with open(matrix_path, "w") as fh:
+                fh.write(header)
+                for fi in range(n_features):
+                    col = Xd[:, fi]
+                    fh.write(padded_names[fi])
+                    fh.write("\t")
+                    fh.write("\t".join(map(str, col.tolist())))
+                    fh.write("\n")
 
         metadata_path = Path(self._tmp_dir) / "kover_metadata.tsv"
         with open(metadata_path, "w") as fh:
@@ -292,26 +359,86 @@ class KoverModel(BaseModel):
         """Map a filename inside tmp_dir to the container mount path."""
         return f"/kover_data/{local_name}"
 
+    def _step_log_path(self, step_name: str) -> Path:
+        return Path(self._tmp_dir) / f"kover_{step_name}.log"
+
+    def _run_kover_step(
+        self,
+        step_name: str,
+        cmd: List[str],
+        timeout: int,
+    ) -> None:
+        """Run a Kover container step, streaming stdout+stderr to a log file.
+
+        Memory note.  Earlier versions used
+        ``subprocess.run(..., capture_output=True, text=True)`` together
+        with Kover's ``--progress`` flag.  For wide unitig matrices Kover
+        emits hundreds of MB of progress text per step; ``capture_output``
+        buffers the entire stream in this Python process, which compounded
+        with already-loaded feature matrices to push us past the Slurm
+        memory cap.  Streaming straight to disk caps that overhead at
+        whatever the OS write buffer holds (≪ 1 MB) and keeps the log on
+        the per-fold ``tmp_dir`` for post-mortem inspection.
+        """
+        log_path = self._step_log_path(step_name)
+        with open(log_path, "wb") as fh:
+            subprocess.run(
+                cmd,
+                check=True,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+            )
+
+    def _tail_step_logs(self, max_bytes: int = 4096) -> str:
+        """Return the last ``max_bytes`` of every kover step log.
+
+        Used to surface useful diagnostic context when a step raises
+        ``CalledProcessError`` / ``TimeoutExpired`` and we no longer have
+        in-memory ``stdout``/``stderr`` to inspect.
+        """
+        if not getattr(self, "_tmp_dir", None):
+            return "(no tmp_dir)"
+        chunks: List[str] = []
+        for path in sorted(Path(self._tmp_dir).glob("kover_*.log")):
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(0, 2)
+                    size = fh.tell()
+                    fh.seek(max(0, size - max_bytes))
+                    tail = fh.read().decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            chunks.append(f"--- {path.name} (last {min(size, max_bytes)} bytes) ---\n{tail}")
+        return "\n".join(chunks) if chunks else "(no kover step logs found)"
+
     def _run_kover_pipeline(self) -> None:
-        """Run: dataset create -> dataset split -> learn -> parse results."""
+        """Run: dataset create -> dataset split -> learn -> parse results.
+
+        ``--progress`` is intentionally *not* passed to any sub-command:
+        Kover writes a progress bar to stderr that grows to hundreds of
+        MB on wide unitig matrices and dominates RAM when captured.  The
+        per-step log files in ``tmp_dir`` retain Kover's ordinary stdout
+        for debugging; they are removed alongside ``tmp_dir`` once the
+        fit finishes (success or failure).
+        """
         ds_name = "dataset.kover"
         split_id = "bench_split"
         results_dir = "results"
 
-        # 1. Create dataset
         create_cmd = self._build_container_cmd([
             "kover", "dataset", "create", "from-tsv",
             "--genomic-data", self._container_path("kover_matrix.tsv"),
             "--phenotype-description", "AMR_resistance",
             "--phenotype-metadata", self._container_path("kover_metadata.tsv"),
             "--output", self._container_path(ds_name),
-            "--progress",
         ])
-        log.info("Kover dataset create (tmp=%s, matrix features=%d) ...",
-                 self._tmp_dir, len(self._feature_names))
-        subprocess.run(create_cmd, check=True, capture_output=True, text=True, timeout=600)
+        log.info(
+            "Kover dataset create (tmp=%s, matrix features=%d, timeout=%ds) ...",
+            self._tmp_dir, len(self._feature_names), self._timeout_create,
+        )
+        self._run_kover_step("create", create_cmd, self._timeout_create)
 
-        # 2. Split dataset (Kover needs a split even for bound selection)
         # Use nearly all data for training so Kover sees the same amount
         # of data as sklearn models.  The tiny held-out set satisfies
         # Kover's internal API requirement without wasting data.
@@ -323,12 +450,10 @@ class KoverModel(BaseModel):
             "--train-size", "0.999",
             "--folds", folds_arg,
             "--random-seed", str(self._random_seed),
-            "--progress",
         ])
-        log.info("Kover dataset split ...")
-        subprocess.run(split_cmd, check=True, capture_output=True, text=True, timeout=300)
+        log.info("Kover dataset split (timeout=%ds) ...", self._timeout_split)
+        self._run_kover_step("split", split_cmd, self._timeout_split)
 
-        # 3. Learn model
         if self._model_type == "scm":
             learn_cmd = self._build_container_cmd([
                 "kover", "learn", "scm",
@@ -340,7 +465,6 @@ class KoverModel(BaseModel):
                 "--hp-choice", self._hp_choice,
                 "--n-cpu", str(self._n_cpu),
                 "--output-dir", self._container_path(results_dir),
-                "--progress",
             ])
         else:
             learn_cmd = self._build_container_cmd([
@@ -352,14 +476,14 @@ class KoverModel(BaseModel):
                 "--hp-choice", self._hp_choice,
                 "--n-cpu", str(self._n_cpu),
                 "--output-dir", self._container_path(results_dir),
-                "--progress",
             ])
 
-        log.info("Kover learn %s ...", self._model_type)
-        result = subprocess.run(
-            learn_cmd, check=True, capture_output=True, text=True, timeout=3600,
+        log.info(
+            "Kover learn %s (timeout=%ds) ...",
+            self._model_type, self._timeout_learn,
         )
-        log.debug("Kover stdout:\n%s", result.stdout[-2000:] if len(result.stdout) > 2000 else result.stdout)
+        self._run_kover_step("learn", learn_cmd, self._timeout_learn)
+        log.debug("Kover learn log: %s", self._step_log_path("learn"))
 
         # 4. Parse results and unpad feature names
         results_json = Path(self._tmp_dir) / results_dir / "results.json"

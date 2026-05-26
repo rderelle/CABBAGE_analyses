@@ -23,6 +23,15 @@ def check(
     config_path: pathlib.Path,
     results_dir: pathlib.Path,
 ) -> None:
+    if not config_path.is_file():
+        sys.exit(f"ERROR: --config '{config_path}' not found.")
+    if config_path.suffix.lower() not in {".yaml", ".yml"}:
+        sys.exit(
+            f"ERROR: --config must be the experiment YAML "
+            f"(e.g. Staphylococcus_aureus_ciprofloxacin.yaml), not "
+            f"'{config_path}'.  Pass the .yaml file the run was "
+            f"submitted with — not the .slurm script."
+        )
     cfg = load_config(str(config_path))
 
     total_combos = 0
