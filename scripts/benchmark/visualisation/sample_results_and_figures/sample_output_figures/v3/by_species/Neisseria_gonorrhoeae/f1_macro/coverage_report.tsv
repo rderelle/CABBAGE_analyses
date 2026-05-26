@@ -1,0 +1,21 @@
+species	antibiotic	representation	n_present	n_expected	complete	missing
+Neisseria_gonorrhoeae	azithromycin	gene_cn	14	14	True	
+Neisseria_gonorrhoeae	azithromycin	gene_pa	14	14	True	
+Neisseria_gonorrhoeae	azithromycin	unitigs	14	14	True	
+Neisseria_gonorrhoeae	azithromycin	variants	14	14	True	
+Neisseria_gonorrhoeae	cefixime	gene_cn	14	14	True	
+Neisseria_gonorrhoeae	cefixime	gene_pa	14	14	True	
+Neisseria_gonorrhoeae	cefixime	unitigs	14	14	True	
+Neisseria_gonorrhoeae	cefixime	variants	14	14	True	
+Neisseria_gonorrhoeae	ciprofloxacin	gene_cn	14	14	True	
+Neisseria_gonorrhoeae	ciprofloxacin	gene_pa	14	14	True	
+Neisseria_gonorrhoeae	ciprofloxacin	unitigs	14	14	True	
+Neisseria_gonorrhoeae	ciprofloxacin	variants	14	14	True	
+Neisseria_gonorrhoeae	penicillin	gene_cn	14	14	True	
+Neisseria_gonorrhoeae	penicillin	gene_pa	14	14	True	
+Neisseria_gonorrhoeae	penicillin	unitigs	14	14	True	
+Neisseria_gonorrhoeae	penicillin	variants	14	14	True	
+Neisseria_gonorrhoeae	tetracycline	gene_cn	14	14	True	
+Neisseria_gonorrhoeae	tetracycline	gene_pa	14	14	True	
+Neisseria_gonorrhoeae	tetracycline	unitigs	14	14	True	
+Neisseria_gonorrhoeae	tetracycline	variants	14	14	True	

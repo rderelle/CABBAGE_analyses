@@ -1,0 +1,78 @@
+{
+  "fold": 0,
+  "model_type": "conjunction",
+  "rules": [
+    {
+      "feature": "CL0008001",
+      "condition": "presence",
+      "importance": 1.0
+    }
+  ],
+  "kover_metrics": {
+    "test": {
+      "fp": [
+        0
+      ],
+      "f1_score": [
+        -Infinity
+      ],
+      "risk": [
+        0.0
+      ],
+      "recall": [
+        -Infinity
+      ],
+      "sensitivity": [
+        -Infinity
+      ],
+      "precision": [
+        -Infinity
+      ],
+      "tp": [
+        0
+      ],
+      "tn": [
+        8
+      ],
+      "specificity": [
+        1.0
+      ],
+      "fn": [
+        0
+      ]
+    },
+    "train": {
+      "fp": [
+        16
+      ],
+      "f1_score": [
+        0.16537467700258396
+      ],
+      "risk": [
+        0.04005953119186407
+      ],
+      "recall": [
+        0.0943952802359882
+      ],
+      "sensitivity": [
+        0.0943952802359882
+      ],
+      "precision": [
+        0.6666666666666666
+      ],
+      "tp": [
+        32
+      ],
+      "bound": 0.0038741154658611388,
+      "tn": [
+        7708
+      ],
+      "specificity": [
+        0.9979285344381149
+      ],
+      "fn": [
+        307
+      ]
+    }
+  }
+}
