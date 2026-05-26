@@ -13,6 +13,8 @@ ground truth stored alongside each run.
 Usage:
     python rebuild_master_log.py --results-dir results/
     python rebuild_master_log.py --results-dir results/ --output rebuilt_master_log.tsv
+    # Drop XGBoost runs from the rebuilt log without deleting them on disk:
+    python rebuild_master_log.py --results-dir results/ --exclude-models xgboost
 """
 
 from __future__ import annotations
@@ -48,8 +50,20 @@ DEPTH_CV = 4
 DEPTH_RUN = 5
 
 
-def _iter_run_dirs(results_dir: pathlib.Path):
-    """Yield (species, antibiotic, rep, model, cv_strat, run_id, run_path)."""
+def _iter_run_dirs(
+    results_dir: pathlib.Path,
+    exclude_models: Optional[set] = None,
+):
+    """Yield (species, antibiotic, rep, model, cv_strat, run_id, run_path).
+
+    ``exclude_models`` (if given) drops directory subtrees whose ``model``
+    segment exactly matches a name in the set.  Matching happens at the
+    directory level, so the entire ``.../<model>/`` subtree is skipped —
+    no predictions.csv is read, no metrics are recomputed, the runs stay
+    on disk untouched.  Use this to hide e.g. legacy XGBoost runs from
+    the master log without deleting them.
+    """
+    exclude_models = exclude_models or set()
     for species_d in sorted(results_dir.iterdir()):
         if not species_d.is_dir() or species_d.name in ("run_logs",):
             continue
@@ -61,6 +75,8 @@ def _iter_run_dirs(results_dir: pathlib.Path):
                     continue
                 for model_d in sorted(rep_d.iterdir()):
                     if not model_d.is_dir():
+                        continue
+                    if model_d.name in exclude_models:
                         continue
                     for cv_d in sorted(model_d.iterdir()):
                         if not cv_d.is_dir():
@@ -160,11 +176,20 @@ def _rebuild_fold_rows(
     return rows
 
 
-def rebuild(results_dir: pathlib.Path, output: Optional[pathlib.Path] = None) -> None:
+def rebuild(
+    results_dir: pathlib.Path,
+    output: Optional[pathlib.Path] = None,
+    exclude_models: Optional[set] = None,
+) -> None:
     out_path = output or (results_dir / "master_log.tsv")
     all_rows: List[Dict] = []
 
-    for species, ab, rep, model, cv, run_id, run_path in _iter_run_dirs(results_dir):
+    if exclude_models:
+        log.info("Excluding models from rebuild: %s", sorted(exclude_models))
+
+    for species, ab, rep, model, cv, run_id, run_path in _iter_run_dirs(
+        results_dir, exclude_models=exclude_models,
+    ):
         fold_rows = _rebuild_fold_rows(species, ab, rep, model, cv, run_id, run_path)
         if fold_rows:
             log.info(
@@ -194,10 +219,19 @@ def main() -> None:
         "--output", "-o", default=None,
         help="Output file (default: {results-dir}/master_log.tsv)",
     )
+    parser.add_argument(
+        "--exclude-models", nargs="*", default=None,
+        metavar="MODEL",
+        help="Skip these model directories (e.g. 'xgboost').  The on-disk "
+             "runs are NOT deleted — they simply do not contribute rows to "
+             "the rebuilt master log.  Useful for hiding deprecated model "
+             "choices without giving up the ability to revisit them later.",
+    )
     args = parser.parse_args()
     rdir = pathlib.Path(args.results_dir)
     out = pathlib.Path(args.output) if args.output else None
-    rebuild(rdir, out)
+    excluded = set(args.exclude_models) if args.exclude_models else None
+    rebuild(rdir, out, exclude_models=excluded)
 
 
 if __name__ == "__main__":

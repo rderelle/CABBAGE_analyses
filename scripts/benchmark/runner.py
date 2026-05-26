@@ -11,10 +11,37 @@ the config, it:
 With ``resume=True`` the runner detects previously completed folds from
 output directories and skips them, enabling incremental runs and job
 chaining across Slurm time-limit boundaries.
+
+Memory diagnostics
+------------------
+Wide-matrix species (Klebsiella, S. pneumoniae, E. coli, MTB, ...) push
+the per-fold peak RSS close to the Slurm cgroup limit on a 245 GiB node.
+The runner emits short ``Memory:`` lines at every memory-relevant
+boundary (after dataset load, before/after each fit, after each fold) so
+that post-mortem log analysis can pinpoint exactly *where* in the
+lifecycle a future OOM occurred.  The numbers come from
+``/proc/self/status`` (``VmRSS`` for the live RSS, ``VmHWM`` for the
+per-process high-water mark) which is free of Python overhead and does
+not require ``psutil``.
+
+Pre-cast policy
+---------------
+Dense ``int8`` feature matrices fed to numerical models (RF, SGD,
+XGBoost, LightGBM, ...) are cast once to ``float32`` *inside the runner*
+right after slicing, then the int8 reference is dropped.  This:
+
+* Releases the int8 train/test slices before ``model.fit`` allocates its
+  own float32 buffer (saves ~1× X_train of peak RAM).
+* Pins SGD at float32 (sklearn ≥ 1.4 accepts a ``[float64, float32]``
+  dtype list) instead of the float64 it would otherwise promote to,
+  halving SGD's peak.
+* Is a no-op for sparse inputs, already-float inputs, and non-numerical
+  models (kover, resfinder, amrrules) which expect raw 0/1 byte inputs.
 """
 
 from __future__ import annotations
 
+import gc
 import logging
 import pathlib
 import time
@@ -40,6 +67,78 @@ from .models import kover_wrapper as ___  # noqa: F401
 from .models import amrrules_wrapper as ____  # noqa: F401
 
 log = logging.getLogger(__name__)
+
+# ── Memory instrumentation (Layer 1) ──
+
+def _read_self_status() -> tuple[float, float]:
+    """Return (current_rss_gib, peak_rss_gib) by reading /proc/self/status.
+
+    ``VmRSS`` is the live resident set size; ``VmHWM`` is the per-process
+    high-water mark (monotonically non-decreasing across the process'
+    lifetime).  Linux-only, but every Slurm node we target is Linux, so
+    we keep this as a pure stdlib helper rather than pulling in psutil.
+
+    Returns ``(0.0, 0.0)`` on non-Linux systems / read failures so callers
+    can log unconditionally without try/except clutter.
+    """
+    rss_kb = peak_kb = 0
+    try:
+        with open("/proc/self/status") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    rss_kb = int(line.split()[1])
+                elif line.startswith("VmHWM:"):
+                    peak_kb = int(line.split()[1])
+                if rss_kb and peak_kb:
+                    break
+    except OSError:
+        return 0.0, 0.0
+    return rss_kb / 1024.0 / 1024.0, peak_kb / 1024.0 / 1024.0
+
+
+def _log_mem(stage: str, indent: str = "      ") -> None:
+    """Emit a single ``Memory:`` INFO line tagged with a lifecycle stage.
+
+    The stage label is free-form and is meant to be greppable in
+    post-mortem (e.g. ``rg "Memory: after fit"``).
+    """
+    rss, peak = _read_self_status()
+    if rss == 0.0 and peak == 0.0:
+        return
+    log.info("%sMemory: rss=%.1f GiB (peak=%.1f GiB) [%s]", indent, rss, peak, stage)
+
+
+# ── Pre-cast policy (Layer 2) ──
+
+#: Models that internally upcast int8 → float{32,64}.  For these we
+#: pre-cast in the runner so the int8 X_train slice can be freed before
+#: model.fit allocates its own float buffer.  See module docstring.
+_FLOAT_PREFERRING_MODELS = frozenset({
+    "random_forest",
+    "logistic_regression",
+    "sgd_log_loss",
+    "gradient_boosting",
+    "hist_gradient_boosting",
+    "xgboost",
+    "lightgbm",
+    "svm",
+    "mlp",
+})
+
+
+def _maybe_precast_to_float32(X, model_name: str):
+    """Return X cast to float32 if it's a dense int8 ndarray feeding a numerical model.
+
+    No-op for sparse, already-float, or non-numerical models.  When a
+    cast is performed the result is a *new* contiguous ndarray; the
+    caller is responsible for releasing the original ``X`` reference if
+    it wants to recover the int8 memory.
+    """
+    if model_name not in _FLOAT_PREFERRING_MODELS:
+        return X
+    if not isinstance(X, np.ndarray) or X.dtype != np.int8:
+        return X
+    return X.astype(np.float32, copy=True)
 
 
 def _apply_resampling(X, y, method: Optional[str], seed: int):
@@ -95,6 +194,8 @@ def run_experiment(
     run_id = logger.run_id
     log.info("=== Experiment '%s' | run_id=%s | resume=%s ===", cfg.name, run_id, resume)
 
+    _log_mem("experiment start", indent="")
+
     for rep in cfg.representations:
         log.info("--- Representation: %s ---", rep.name)
 
@@ -105,74 +206,146 @@ def run_experiment(
         features = dataset["features"]
         clusters = dataset["clusters"]
 
-        for cv_strat in cfg.cv_strategies:
-            log.info("  CV strategy: %s", cv_strat)
+        _log_mem(f"loaded {rep.name} (X {getattr(X, 'shape', '?')} {getattr(X, 'dtype', '?')})", indent="  ")
 
-            folds = fold_generator.generate_folds(
-                strategy=cv_strat,
+        try:
+            _run_representation(
+                cfg=cfg,
+                rep=rep,
+                X=X,
                 y=y,
-                n_folds=cfg.n_folds,
-                random_seed=cfg.random_seed,
-                groups=clusters,
+                samples=samples,
+                features=features,
+                clusters=clusters,
+                results_dir=results_dir,
+                logger=logger,
+                run_id=run_id,
+                resume=resume,
+                variance_threshold=variance_threshold,
             )
+        finally:
+            # Release the per-representation matrix (often 10–150 GiB) and
+            # any cached COO/CSR views before loading the next one.  The
+            # nested helper makes ``X``/``y``/etc. local references that
+            # vanish when this scope exits, but we also drop the
+            # ``dataset`` dict and force a GC cycle so the kernel actually
+            # gets the pages back before the next ``load_experiment_data``
+            # allocation kicks off.  This is what previously caused
+            # OOM-kills on the second representation despite the first
+            # finishing cleanly.
+            del X, y, samples, features, clusters, dataset
+            gc.collect()
+            _log_mem(f"after gc.collect() post-{rep.name}", indent="  ")
 
-            for model_cfg in cfg.models:
-                log.info("    Model: %s", model_cfg.name)
+    logger.flush_to_master()
+    log.info("=== Experiment complete: %s ===", run_id)
+    return run_id
 
-                # -- resume logic: detect completed folds --
-                completed_folds: Set[int] = set()
-                effective_run_id = run_id
 
-                if resume:
-                    prev_run_id, prev_done = find_existing_run(
-                        results_dir,
-                        cfg.species, cfg.antibiotic, rep.name,
-                        model_cfg.name, cv_strat,
-                        n_folds=cfg.n_folds,
-                    )
-                    if prev_done and len(prev_done) == cfg.n_folds:
-                        log.info(
-                            "      SKIP %s|%s|%s: all %d folds complete (run %s)",
-                            rep.name, model_cfg.name, cv_strat,
-                            cfg.n_folds, prev_run_id,
-                        )
-                        continue
-                    if prev_run_id and prev_done:
-                        completed_folds = prev_done
-                        effective_run_id = prev_run_id
-                        # Clean up any partial fold rows
-                        prev_pred = (
-                            results_dir / cfg.species / cfg.antibiotic
-                            / rep.name / model_cfg.name / cv_strat
-                            / prev_run_id / "predictions.csv"
-                        )
-                        discard_incomplete_folds(prev_pred, completed_folds)
-                        log.info(
-                            "      RESUME %s|%s|%s from run %s: folds %s done, "
-                            "running remaining",
-                            rep.name, model_cfg.name, cv_strat,
-                            prev_run_id, sorted(completed_folds),
-                        )
-                        logger.resume_run_log(effective_run_id)
+def _run_representation(
+    cfg: ExperimentConfig,
+    rep,
+    X,
+    y,
+    samples,
+    features,
+    clusters,
+    results_dir: pathlib.Path,
+    logger: BenchmarkLogger,
+    run_id: str,
+    resume: bool,
+    variance_threshold: float,
+) -> None:
+    """Run all (cv_strategy x model) combinations for a single representation.
 
-                run_path = logger.run_dir(
+    Extracted from ``run_experiment`` so the per-representation locals
+    (X, folds, fold_metrics, ...) live in a stack frame that is destroyed
+    before the next representation is loaded — which combined with the
+    explicit ``gc.collect`` in the caller is enough to hand large numpy
+    buffers back to the kernel without waiting for cyclic GC.
+    """
+    for cv_strat in cfg.cv_strategies:
+        log.info("  CV strategy: %s", cv_strat)
+
+        folds = fold_generator.generate_folds(
+            strategy=cv_strat,
+            y=y,
+            n_folds=cfg.n_folds,
+            random_seed=cfg.random_seed,
+            groups=clusters,
+        )
+
+        for model_cfg in cfg.models:
+            log.info("    Model: %s", model_cfg.name)
+
+            # -- resume logic: detect completed folds --
+            completed_folds: Set[int] = set()
+            effective_run_id = run_id
+
+            if resume:
+                prev_run_id, prev_done = find_existing_run(
+                    results_dir,
                     cfg.species, cfg.antibiotic, rep.name,
                     model_cfg.name, cv_strat,
+                    n_folds=cfg.n_folds,
                 )
+                if prev_done and len(prev_done) == cfg.n_folds:
+                    log.info(
+                        "      SKIP %s|%s|%s: all %d folds complete (run %s)",
+                        rep.name, model_cfg.name, cv_strat,
+                        cfg.n_folds, prev_run_id,
+                    )
+                    continue
+                if prev_run_id and prev_done:
+                    completed_folds = prev_done
+                    effective_run_id = prev_run_id
+                    # Clean up any partial fold rows
+                    prev_pred = (
+                        results_dir / cfg.species / cfg.antibiotic
+                        / rep.name / model_cfg.name / cv_strat
+                        / prev_run_id / "predictions.csv"
+                    )
+                    discard_incomplete_folds(prev_pred, completed_folds)
+                    log.info(
+                        "      RESUME %s|%s|%s from run %s: folds %s done, "
+                        "running remaining",
+                        rep.name, model_cfg.name, cv_strat,
+                        prev_run_id, sorted(completed_folds),
+                    )
+                    logger.resume_run_log(effective_run_id)
 
-                fold_generator.save_folds(
-                    folds, run_path / "fold_indices.json"
-                )
+            run_path = logger.run_dir(
+                cfg.species, cfg.antibiotic, rep.name,
+                model_cfg.name, cv_strat,
+            )
 
-                logger.save_config_snapshot(run_path, cfg.raw)
+            fold_generator.save_folds(
+                folds, run_path / "fold_indices.json"
+            )
 
-                fold_metrics = []
+            logger.save_config_snapshot(run_path, cfg.raw)
 
-                for fold_idx, (train_idx, test_idx) in enumerate(folds):
-                    if fold_idx in completed_folds:
-                        log.info("      Fold %d: SKIP (already complete)", fold_idx)
-                        continue
+            fold_metrics = []
+            combo_failed = False
 
+            for fold_idx, (train_idx, test_idx) in enumerate(folds):
+                if fold_idx in completed_folds:
+                    log.info("      Fold %d: SKIP (already complete)", fold_idx)
+                    continue
+
+                # Per-fold safety net: an exception here (e.g. a wrapper
+                # raising MemoryError because dense X is too large, or a
+                # transient library failure) must not kill the whole
+                # job.  We log, mark the combo as failed, and break out
+                # of the fold loop so the outer loop moves on to the
+                # next model.  The failed fold simply won't appear in
+                # predictions.csv, so --resume will retry it later if
+                # the underlying issue is fixed.
+                #
+                # Note: this CANNOT catch Slurm OOM-kills (SIGKILL) —
+                # for that we rely on proactive memory checks in the
+                # model wrappers themselves (see HistGradientBoostingModel).
+                try:
                     X_train, y_train = X[train_idx], y[train_idx]
                     X_test, y_test = X[test_idx], y[test_idx]
                     fold_features = features
@@ -191,11 +364,32 @@ def run_experiment(
                             f for f, k in zip(features, keep) if k
                         ]
 
+                    # Layer 2: pre-cast int8 → float32 for numerical models so
+                    # the int8 train/test slices can be released before
+                    # model.fit allocates its own float buffer.  See module
+                    # docstring; helper short-circuits for sparse / float /
+                    # external (kover, resfinder, ...) models.
+                    X_train_cast = _maybe_precast_to_float32(X_train, model_cfg.name)
+                    X_test_cast = _maybe_precast_to_float32(X_test, model_cfg.name)
+                    if X_train_cast is not X_train:
+                        log.info(
+                            "      Pre-cast int8 → float32 for %s "
+                            "(X_train %s, frees ~%.1f GiB)",
+                            model_cfg.name, X_train.shape,
+                            X_train.nbytes / 1024 ** 3,
+                        )
+                        del X_train, X_test
+                        X_train, X_test = X_train_cast, X_test_cast
+                        gc.collect()
+                    del X_train_cast, X_test_cast
+
                     X_train_r, y_train_r = _apply_resampling(
                         X_train, y_train, cfg.resampling, cfg.random_seed + fold_idx,
                     )
 
                     model = get_model(model_cfg.name, params=model_cfg.params)
+
+                    _log_mem(f"fold {fold_idx} {model_cfg.name} pre-fit")
 
                     t0 = time.time()
                     model.fit(
@@ -204,6 +398,8 @@ def run_experiment(
                         random_seed=cfg.random_seed + fold_idx,
                     )
                     train_time = time.time() - t0
+
+                    _log_mem(f"fold {fold_idx} {model_cfg.name} post-fit")
 
                     test_sample_ids = [samples[i] for i in test_idx]
                     y_pred = model.predict(X_test, sample_ids=test_sample_ids)
@@ -252,21 +448,43 @@ def run_experiment(
                         metrics.get("mcc", float("nan")),
                         train_time,
                     )
-
-                if fold_metrics:
-                    agg = evaluate.aggregate_fold_metrics(fold_metrics)
-                    log.info(
-                        "    %s | %s | %s  =>  "
-                        "F1=%.3f±%.3f  AUC=%.3f±%.3f  MCC=%.3f±%.3f",
-                        rep.name, cv_strat, model_cfg.name,
-                        agg.get("f1", {}).get("mean", float("nan")),
-                        agg.get("f1", {}).get("std", float("nan")),
-                        agg.get("auroc", {}).get("mean", float("nan")),
-                        agg.get("auroc", {}).get("std", float("nan")),
-                        agg.get("mcc", {}).get("mean", float("nan")),
-                        agg.get("mcc", {}).get("std", float("nan")),
+                except Exception as exc:  # noqa: BLE001
+                    log.exception(
+                        "      Fold %d: FAILED for %s|%s|%s — %s: %s. "
+                        "Skipping remaining folds for this model and "
+                        "continuing with the next combo.",
+                        fold_idx, rep.name, model_cfg.name, cv_strat,
+                        type(exc).__name__, exc,
                     )
+                    combo_failed = True
+                    break
+                finally:
+                    # Nudge the GC between folds.  The next iteration
+                    # rebinds every per-fold local (X_train, model, ...),
+                    # but for very large estimators (random forests with
+                    # hundreds of trees, Kover dataset handles, etc.) we
+                    # would rather hand the pages back to the kernel
+                    # *before* allocating the next fold's slices.
+                    gc.collect()
 
-    logger.flush_to_master()
-    log.info("=== Experiment complete: %s ===", run_id)
-    return run_id
+            if combo_failed:
+                log.warning(
+                    "    %s | %s | %s  =>  SKIPPED (errored out; "
+                    "resume will retry)",
+                    rep.name, cv_strat, model_cfg.name,
+                )
+                continue
+
+            if fold_metrics:
+                agg = evaluate.aggregate_fold_metrics(fold_metrics)
+                log.info(
+                    "    %s | %s | %s  =>  "
+                    "F1=%.3f±%.3f  AUC=%.3f±%.3f  MCC=%.3f±%.3f",
+                    rep.name, cv_strat, model_cfg.name,
+                    agg.get("f1", {}).get("mean", float("nan")),
+                    agg.get("f1", {}).get("std", float("nan")),
+                    agg.get("auroc", {}).get("mean", float("nan")),
+                    agg.get("auroc", {}).get("std", float("nan")),
+                    agg.get("mcc", {}).get("mean", float("nan")),
+                    agg.get("mcc", {}).get("std", float("nan")),
+                )
