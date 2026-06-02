@@ -1,4 +1,76 @@
-Official (but private) repo for the AMR genotype/phenotype heritability and ML benchmarking.
+# CABBAGE analyses
+
+Official (but private) repo for the AMR genotype/phenotype heritability and
+ML benchmarking.
+
+It takes bacterial assemblies from end to end: build **per-(species, drug)
+cohorts** from the master phenotype file → turn each species' genomes into
+several **genomic feature matrices** (SNP/variant, unitig, gene
+presence/absence, gene copy-number) → assign **lineage clusters** for
+population-aware cross-validation → run a reproducible **ML benchmark**
+across representations × models × CV strategies → produce **figures** and
+**SHAP explanations**. A thin **Snakemake workflow** wraps all of this so
+the whole thing runs with one command per stage, but every script is still
+runnable directly (see [Snakemake workflow](#snakemake-workflow-orchestration)).
+
+### Pipeline at a glance
+
+```
+                        master_file_vX.tsv.gz  (phenotypes)
+                                  │
+                                  ▼
+                       ┌──────────────────────┐
+                       │  cohorts.py           │  Layer 0 — per-(species, drug) cohorts
+                       └──────────┬───────────┘
+                                  │  assemblies_input.tsv  +  per-drug R/S labels
+            ┌────────────────┬────┴───────────┬────────────────┐
+            ▼                ▼                ▼                ▼
+      ┌───────────┐   ┌───────────┐    ┌───────────┐   ┌───────────┐
+      │  snps/    │   │ unitigs/  │    │  genes/   │   │clustering/│  Layer 1 — representations
+      │ variants  │   │ unitigs   │    │gene_pa/cn │   │ lineages  │   (+ lineage labels)
+      └─────┬─────┘   └─────┬─────┘    └─────┬─────┘   └─────┬─────┘
+            └────────────────┴───────┬────────┴────────────────┘
+                                     ▼
+                       ┌──────────────────────┐
+                       │  scripts/benchmark/   │  Layer 2 — ML benchmark
+                       │  rep × model × cv     │  → master_log.tsv + per-run artifacts
+                       └──────────┬───────────┘
+                            ┌─────┴─────┐
+                            ▼           ▼
+                   ┌──────────────┐ ┌──────────────────┐
+                   │visualisation/│ │ explainability/  │  Layer 3 — figures & SHAP
+                   └──────────────┘ └──────────────────┘
+
+   workflow/  ── Snakemake orchestrator wrapping every layer above ──▶ (SLURM / PBS / local)
+```
+
+### Repository layout
+
+| Path | Purpose | Detailed docs |
+| --- | --- | --- |
+| `scripts/cohorts.py` | Build per-(species, drug) cohorts from the master phenotype file | [below](#cohort-stratification-species--antibiotic) |
+| `scripts/snps/` | SNP/variant presence-absence matrix (snippy) | [below](#snp-calling--snp-presenceabsence-matrix) |
+| `scripts/unitigs/` | Unitig presence-absence matrix (BCALM2 / unitig-caller) | [below](#unitig-presenceabsence-matrix-pattern-collapsed) |
+| `scripts/genes/` | Gene presence-absence + gene copy-number matrices (pangenome) | [below](#gene-matrices-presenceabsence--copy-number) |
+| `scripts/clustering/` | Lineage cluster labels for lineage-aware CV (PopPUNK / fastlin) | [below](#lineage-clustering) |
+| `scripts/benchmark/` | The ML benchmark pipeline (training, evaluation, logging) | [`scripts/benchmark/README.md`](scripts/benchmark/README.md) |
+| `scripts/benchmark/visualisation/` | Figures from `master_log.tsv` | [`visualisation/README.md`](scripts/benchmark/visualisation/README.md) |
+| `scripts/benchmark/explainability/` | Opt-in SHAP layer over finished runs | [`explainability/README.md`](scripts/benchmark/explainability/README.md) |
+| `scripts/utils/` | Helpers: feature-threshold sweep, cluster-transfer packaging | [below](#utilities) |
+| `workflow/` | Snakemake orchestrator wrapping every layer | [`workflow/README.md`](workflow/README.md) |
+| `master_file_vX.tsv.gz` | Master phenotype + provenance table (input to everything) | [below](#data) |
+
+### Contents
+
+1. [Data](#data)
+2. [Cohort stratification](#cohort-stratification-species--antibiotic)
+3. [SNP / variant matrix](#snp-calling--snp-presenceabsence-matrix)
+4. [Gene matrices (presence/absence + copy-number)](#gene-matrices-presenceabsence--copy-number)
+5. [Unitig matrix](#unitig-presenceabsence-matrix-pattern-collapsed)
+6. [Lineage clustering](#lineage-clustering)
+7. [ML benchmarking](#ml-benchmarking)
+8. [Snakemake workflow](#snakemake-workflow-orchestration)
+9. [Utilities](#utilities)
 
 ------------------------------------------------------------------------
 ### data
@@ -47,9 +119,8 @@ cohorts/
 
 - `samples.tsv` — every unique biosample for the species.
 - `assemblies_input.tsv` — headerless 2-column TSV (`isolate<TAB>path`)
-  consumable by `snps/pipeline.py --infile`, `gene_matrix.py --infile`,
-  and `unitigs/pipeline.py --infile`.  Only written when
-  `--assemblies-root` is provided.
+  consumable by `snps/pipeline.py --infile` and `unitigs/pipeline.py
+  --infile`.  Only written when `--assemblies-root` is provided.
 
 **Antibiotic cohort files** (Layer 2 — ML benchmarking):
 
@@ -208,23 +279,42 @@ python scripts/snps/matrix.py \
 
 ------------------------------------------------------------------------
 
-### Gene presence/absence matrix
+### Gene matrices (presence/absence + copy-number)
 
-Requirement: none.
+Requirement: none (the pangenome itself is built upstream by Panaroo /
+PanTA / PIRATE / Roary; these scripts only post-process its output).
+
+The gene representations live in `scripts/genes/` and turn a pangenome
+into ML-ready matrices compatible with the benchmark's
+`data_loader.load_feature_matrix` (samples × features, gzip companion):
+
+| Module      | Input                              | Output representation                          |
+| ----------- | ---------------------------------- | ---------------------------------------------- |
+| `gene_pa.py`| `gene_presence_absence.Rtab`       | `gene_pa` — binary presence/absence, **pattern-collapsed** like SNPs/unitigs |
+| `gene_cn.py`| PanTA `clusters.json`              | `gene_cn` — integer **copy-number** per gene cluster |
+
+Both apply the same prevalence filtering (`--min-present` / `--min-absent`)
+used elsewhere in the repo, and write `<prefix>.tsv(.gz)` plus
+`*.pattern_map`/`*.cluster_map`, `*_stats`, and a `*.summary.txt`.
 
 ``` bash
-# From a directory of gzipped proteomes (default: UniRef90 classification)
-./gene_matrix.py --indir proteomes_gz/ -o gene_presence_absence.tsv
+# Gene presence/absence: collapse a pangenome Rtab into ML-ready patterns
+python scripts/genes/gene_pa.py \
+    --input gene_presence_absence.Rtab \
+    -o representations/<Species>/gene_pa \
+    --min-present 2 --min-absent 2 --gzip-outputs
 
-# From a directory using UniRef50 instead of UniRef90
-./gene_matrix.py --indir proteomes_gz/ --uniref 50 -o gene_presence_absence.tsv
-
-# From a 2-column mapping file (isolate<TAB>path_to_gzipped_fasta)
-./gene_matrix.py --infile isolates_and_paths.tsv -o gene_presence_absence.tsv
+# Gene copy-number: build an integer CN matrix from PanTA clusters.json
+python scripts/genes/gene_cn.py \
+    --clusters clusters.json \
+    -o representations/<Species>/gene_cn \
+    --min-present 2 --min-absent 2 --gzip-outputs
 ```
 
-Same logic for sample names with `--indir` and `--infile` as in the
-SNP pipeline.
+`gene_pa` collapses genes with identical presence/absence vectors into a
+single pattern (`--no-collapse` to disable). `gene_cn` keeps integer
+counts and only collapses with an explicit `--collapse` (rarely useful,
+since integer profiles are far more diverse than binary ones).
 
 ------------------------------------------------------------------------
 
@@ -399,8 +489,8 @@ unitig_output/patterns/
 
 | File                             | Description                                                                                                                                                                |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `patterns.samples.tsv` (+ `.gz`) |
-| `patterns.rtab` (+ `.gz`)        |
+| `patterns.samples.tsv` (+ `.gz`) | ML-ready matrix: isolates × patterns, 0/1 values.  Sample-major layout loaded directly by `benchmark.data_loader.load_feature_matrix`.                            |
+| `patterns.rtab` (+ `.gz`)        | The same matrix in reference (patterns × samples) layout — the raw pyseer/unitig-caller-style orientation before transposition.                                            |
 | `patterns.pattern_map.tsv`       | Two columns: `pattern_id` and `unitig_id`.  Each pattern maps to one or more unitig sequences.  Use this to trace a significant pattern back to its biological components. |
 | `patterns.pattern_stats.tsv`     | Three columns: `pattern_id`, `prevalence` (number of samples carrying it), `n_unitigs_in_pattern`.                                                                         |
 | `patterns.summary.txt`           | Filter counts, collapse statistics, pattern size distribution.                                                                                                             |
@@ -473,3 +563,103 @@ python scripts/unitigs/graph.py --indir unitig_fastas/ -o graph_out/ -t 8 \
 python scripts/unitigs/patterns.py --input graph_out/calls.rtab -o patterns_out/ \
     --min-present 2 --min-absent 2
 ```
+
+------------------------------------------------------------------------
+
+### Lineage clustering
+
+The benchmark's `lineage_aware` cross-validation needs a **population
+structure label** per isolate so that folds split by lineage instead of
+randomly (preventing optimistic leakage between near-clonal genomes).
+These labels live under `clustering/` and are produced two ways:
+
+- **PopPUNK** (external) — the default for most species; produces a
+  `poppunk_clusters_clusters.csv` (`Taxon,Cluster`).
+- **`scripts/clustering/fastlin_to_clusters.py`** — *M. tuberculosis* is
+  not PopPUNK-compatible, so we use [fastlin](https://github.com/rderelle/fastlin)
+  lineage calls as a proxy and convert them to the same CSV layout:
+
+``` bash
+python scripts/clustering/fastlin_to_clusters.py \
+    --fastlin out_fastlin.txt \
+    --out-dir clustering/Mycobacterium_tuberculosis
+```
+
+This emits `fastlin_clusters_clusters.csv` (same `Taxon,Cluster` schema as
+PopPUNK, so the benchmark consumes either interchangeably) plus a
+`fastlin_cluster_map.tsv` audit file. The resulting cluster column is what
+`fold_generator.py` groups on for `cv.strategy: lineage_aware`.
+
+------------------------------------------------------------------------
+
+### ML benchmarking
+
+`scripts/benchmark/` is the heart of the repo: a YAML-driven pipeline that
+trains and evaluates AMR genotype→phenotype models across every
+**representation × model × CV strategy** combination and logs one row per
+fold to a single append-only `master_log.tsv`.
+
+- **Representations:** `variants` (SNPs), `unitigs`, `gene_pa`, `gene_cn`
+  (the Layer-1 matrices above).
+- **Models:** scikit-learn (`random_forest`, `gradient_boosting`,
+  `hist_gradient_boosting`, `logistic_regression`, `sgd_log_loss`, `mlp`,
+  `svm`), `xgboost`/`lightgbm`, plus rule/database tools `kover`,
+  `resfinder`, and `amrrules` — all behind one `BaseModel` interface.
+- **CV strategies:** `random`, `lineage_aware` (uses the cluster labels
+  above), and a `phylogeny_aware` stub.
+- **Outputs:** per-run `predictions.csv`, `fold_indices.json`, and a
+  `config_snapshot.yaml`, all under
+  `<results>/<species>/<drug>/<rep>/<model>/<cv>/<run_id>/`.
+
+``` bash
+# Run one experiment directly (no scheduler)
+python scripts/benchmark/run_experiment.py \
+    --config benchmark_configs/<Species>/<Species>_<drug>.yaml \
+    --results-dir results/
+```
+
+The full module-by-module reference and the pre-Snakemake (manual) launch
+flow live in **[`scripts/benchmark/README.md`](scripts/benchmark/README.md)**.
+Figures and SHAP have their own docs:
+**[`visualisation/README.md`](scripts/benchmark/visualisation/README.md)** and
+**[`explainability/README.md`](scripts/benchmark/explainability/README.md)**.
+
+------------------------------------------------------------------------
+
+### Snakemake workflow (orchestration)
+
+`workflow/` is a thin [Snakemake](https://snakemake.readthedocs.io/) layer
+that *calls* the scripts above with the same arguments collaborators
+already use — it does not replace them. What it adds:
+
+- a single `snakemake <target>` entry point per stage (`cohorts`,
+  representations, `clustering`, `benchmark`, `figures`, `explain`),
+- per-(species, drug) tracking, so each pair is its own job and is never
+  re-run once finished,
+- file-presence resume that honours existing cohorts/representations/results,
+- named **presets** bundling "which reps × which models × where output goes",
+- profile-driven submission for **SLURM** and **PBS** (and a local profile).
+
+``` bash
+# Dispatch one SLURM job per (species, drug) pair
+snakemake benchmark --profile workflow/profiles/slurm
+
+# Run a single pair
+snakemake bm --profile workflow/profiles/slurm --config species=<sp> drug=<ab>
+```
+
+Because the underlying scripts are unchanged, the manual `sbatch ... <yaml>`
+flow still works exactly as before. See
+**[`workflow/README.md`](workflow/README.md)** for the full target reference
+and the old→new command translation table.
+
+------------------------------------------------------------------------
+
+### Utilities
+
+Small helpers under `scripts/utils/`:
+
+| Script | Purpose |
+| --- | --- |
+| `threshold_sweep.py` | Preview how many features survive at different `--min-present` / `--min-absent` cut-offs across all `<species>/<representation>` matrices — reusing the existing `*_stats.tsv`/`summary.txt`, so it answers *"what do we lose at 5/5 or 10/10?"* **without** re-running any patterns pipeline. |
+| `prepare_transfer_payload.sh` | Pack a transfer payload for cluster migration. `MODE=full` bundles data + caches + previous results + code; `MODE=code` packs only the repository (`workflow/` + `scripts/` + `master_file_v4.tsv.gz`) to upgrade an already-extracted payload without re-sending the data. |
