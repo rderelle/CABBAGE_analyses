@@ -858,7 +858,7 @@ of them on the command line as usual.
 
 ## See also
 
-- `../scripts/benchmark/slurm/README.md` — pre-Snakemake launching docs
+- `../scripts/benchmark/README.md` — benchmark module reference & pre-Snakemake (manual) usage
 - `../scripts/benchmark/visualisation/README.md` — figure outputs in detail
 - `../scripts/benchmark/explainability/README.md` — SHAP inputs / outputs
 
