@@ -1,0 +1,43 @@
+# =============================================================================
+# Per-species representation manifest
+# =============================================================================
+#
+# This file is *documentation*: it records which feature representations
+# already exist (or are expected to exist) for each species under
+#   <data_root>/representations/<species>/
+#
+# The workflow does NOT use this file to decide what to run — that comes from
+# the active preset (config/presets.yaml). Editing this file by hand never
+# triggers a rerun; it's a single place to remind collaborators what data
+# each species currently has.
+#
+# Allowed representation keys:
+#   variants, unitigs, gene_pa, gene_cn
+#
+# Naming note: the SNP/indel matrix lives on disk under
+# `representations/<species>/variants/` and master_log.tsv labels its rows
+# "variants" — so we use `variants` here for consistency with the data,
+# presets.yaml, and the benchmark output tree. (`snps` is accepted as an
+# alias everywhere the workflow reads a representation name, but `variants`
+# is the canonical spelling.)
+# -----------------------------------------------------------------------------
+
+species:
+
+  Escherichia_coli:           [variants, unitigs, gene_pa, gene_cn]
+  Klebsiella_pneumoniae:      [variants, unitigs, gene_pa, gene_cn]
+
+  # M. tuberculosis: pangenome work is not run for Mtb (it is a clonal
+  # species; gene presence/absence carries very little signal). Only
+  # variants and unitigs are produced.
+  Mycobacterium_tuberculosis: [variants, unitigs]
+
+  Neisseria_gonorrhoeae:      [variants, unitigs, gene_pa, gene_cn]
+
+  # Salmonella currently has variants and unitigs only; gene matrices are
+  # still pending an upstream pangenome run. Remove this comment once
+  # gene_pa / gene_cn are in place.
+  Salmonella_enterica:        [variants, unitigs]
+
+  Staphylococcus_aureus:      [variants, unitigs, gene_pa, gene_cn]
+  Streptococcus_pneumoniae:   [variants, unitigs, gene_pa, gene_cn]
