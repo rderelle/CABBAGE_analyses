@@ -23,9 +23,10 @@
 # Resource requests (override at submit time with `qsub -l ...`):
 # ─────────────────────────────────────────────────────────────────────
 #PBS -N amr_bench
-#PBS -l select=1:ncpus=64:mem=375gb
+#PBS -l select=1:ncpus=64:mem=375gb:cpu_type=icelake
 #PBS -l walltime=23:50:00
 #PBS -j oe
+
 
 set -uo pipefail
 
@@ -36,7 +37,10 @@ echo "Submit cwd: ${PBS_O_WORKDIR:-$(pwd)}"
 if [ -n "${PBS_NODEFILE:-}" ] && [ -f "${PBS_NODEFILE}" ]; then
     echo "Node(s):   $(uniq "${PBS_NODEFILE}" | paste -sd, -)"
 fi
-echo "NCPUs:     ${NCPUS:-${PBS_NCPUS:-unknown}}"
+#echo "NCPUs:     ${NCPUS:-${PBS_NCPUS:-unknown}}"
+echo "NODEFILE cores allocated: $PBS_NODEFILE"
+
+
 echo "Start:     $(date)"
 echo "Free mem on node:"
 free -h 2>/dev/null | head -3 || true

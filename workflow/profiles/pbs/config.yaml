@@ -1,0 +1,64 @@
+# =============================================================================
+# PBS execution profile (via the cluster-generic executor plugin)
+# =============================================================================
+#
+# Activate with:
+#   snakemake <target> --profile profiles/pbs
+#
+# Requires the cluster-generic plugin in the workflow env:
+#
+#   mamba install -n snakemake -c bioconda snakemake-executor-plugin-cluster-generic
+#
+# Snakemake does not ship a native PBS executor; we route qsub through a
+# small wrapper script (`workflow/scripts/pbs_submit.sh`) so we can convert
+# `runtime` (minutes, the snakemake convention) into PBS-style `HH:MM:SS`.
+#
+# Each rule declares `resources.cpu_type` (from `species_resources.yaml`).
+# PBS does not have SLURM's "partition" concept — instead `cpu_type=` inside
+# the `-l select=...` line pins jobs to a node class (e.g. icelake).
+#
+# Default cpu_type mapping (edit species_resources.yaml to change):
+#
+#   default tier         → icelake
+#   every species below  → icelake     (high-mem nodes; queue chooses class)
+# -----------------------------------------------------------------------------
+
+executor: cluster-generic
+jobs: 100
+
+# Wrapper takes (threads, mem_mb, runtime_min, cpu_type, rule, jobid) and the
+# generated job script as the trailing positional arg.
+#
+# Path note: Snakemake runs this command from the working directory you
+# launched it in, which (per the canonical invocation) is the `workflow/`
+# directory itself — so the wrapper is `scripts/pbs_submit.sh`, NOT
+# `workflow/scripts/...`. Always run `snakemake` from inside `workflow/`.
+cluster-generic-submit-cmd: >-
+  bash scripts/pbs_submit.sh
+  {threads} {resources.mem_mb} {resources.runtime} {resources.cpu_type}
+  {rule} {jobid}
+
+cluster-generic-cancel-cmd: "qdel"
+
+# Default resources used when a rule doesn't specify its own.
+default-resources:
+  cpu_type: "icelake"
+  runtime: 240       # minutes — converted to HH:MM:SS by the wrapper
+  mem_mb: 32000
+
+restart-times: 1
+rerun-triggers: [mtime]
+use-conda: true
+software-deployment-method: [conda]
+keep-going: true
+latency-wait: 90
+
+# Optional: add a per-queue submit override if your cluster gates high-mem
+# nodes behind a non-default queue:
+#
+#   cluster-generic-submit-cmd: >-
+#     bash scripts/pbs_submit.sh
+#     {threads} {resources.mem_mb} {resources.runtime} {resources.cpu_type}
+#     {rule} {jobid} -q {resources.pbs_queue}
+#
+# and add a `pbs_queue` field to species_resources.yaml.

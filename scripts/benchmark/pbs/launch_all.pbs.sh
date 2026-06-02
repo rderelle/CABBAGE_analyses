@@ -26,7 +26,7 @@
 #     --resume              Pass --resume to run_species_drug.pbs.
 #     --queue NAME          PBS queue to submit to (default: cluster default).
 #     --ncpus N             ncpus= request (default: 64).
-#     --mem SIZE            mem= request (default: 375gb; PBS expects
+#     --mem SIZE            mem= request (default: 450gb; PBS expects
 #                           values like 245gb, 384gb, 1024gb).
 #     --walltime HH:MM:SS   walltime request (default: 23:50:00).
 #     --select EXPR         Replace the entire `-l select=…` expression.
@@ -49,7 +49,7 @@
 #     -h, --help            Show this help and exit.
 #
 # Examples:
-#     # Default 64 CPU / 375 GB jobs for one species
+#     # Default 64 CPU / 450 GB jobs for one species
 #     bash launch_all.pbs.sh --species Neisseria_gonorrhoeae \
 #          --results-dir /rds/.../benchmark_results /rds/.../configs
 #
@@ -74,7 +74,7 @@ set -euo pipefail
 LAUNCHER_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEFAULT_PBS_SCRIPT="${LAUNCHER_DIR}/run_species_drug.pbs"
 DEFAULT_SCRIPT_DIR="$(cd "${LAUNCHER_DIR}/.." && pwd)"
-DEFAULT_RESULTS_DIR="${HOME}/benchmark_results"
+DEFAULT_RESULTS_DIR="/path/to/cabbagedata/benchmark_results"
 
 print_help() {
     sed -n '2,/^# ──*$/p' "$0" | sed -e 's/^# \{0,1\}//'
@@ -87,8 +87,9 @@ RESUME=0
 DRY_RUN=0
 QUEUE=""
 NCPUS=64
-MEM="375gb"
+MEM="450gb"
 WALLTIME="23:50:00"
+CPU_TYPE="icelake"
 SELECT_EXPR=""
 PBS_SCRIPT="${DEFAULT_PBS_SCRIPT}"
 SCRIPT_DIR="${DEFAULT_SCRIPT_DIR}"
@@ -107,6 +108,7 @@ while [ $# -gt 0 ]; do
         --ncpus)         NCPUS="${2:?--ncpus requires a value}";        shift 2 ;;
         --mem)           MEM="${2:?--mem requires a value}";            shift 2 ;;
         --walltime)      WALLTIME="${2:?--walltime requires a value}";  shift 2 ;;
+        --cpu-type)      CPU_TYPE="${2:?--cpu-type requires a value}";  shift 2 ;; 
         --select)        SELECT_EXPR="${2:?--select requires a value}"; shift 2 ;;
         --pbs-script)    PBS_SCRIPT="${2:?--pbs-script requires a value}";shift 2 ;;
         --script-dir)    SCRIPT_DIR="${2:?--script-dir requires a value}";shift 2 ;;
@@ -154,7 +156,7 @@ fi
 
 # ── Build select expression ─────────────────────────────────────────
 if [ -z "${SELECT_EXPR}" ]; then
-    SELECT_EXPR="select=1:ncpus=${NCPUS}:mem=${MEM}"
+    SELECT_EXPR="select=1:ncpus=${NCPUS}:mem=${MEM}:cpu_type=${CPU_TYPE}"
 fi
 
 # ── Species filter ───────────────────────────────────────────────────
@@ -192,6 +194,7 @@ echo "  script_dir     : ${SCRIPT_DIR}"
 echo "  conda_hook     : ${CONDA_HOOK}"
 echo "  conda_env      : ${CONDA_ENV}"
 echo "  -l select      : ${SELECT_EXPR}"
+echo "  cpu_type       : ${CPU_TYPE}"
 echo "  -l walltime    : ${WALLTIME}"
 [ -n "${QUEUE}" ]      && echo "  -q queue       : ${QUEUE}"
 [ -n "${LOG_DIR}" ]    && echo "  log_dir        : ${LOG_DIR}"

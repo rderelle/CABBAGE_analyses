@@ -1,0 +1,188 @@
+# =============================================================================
+# Benchmark presets
+# =============================================================================
+#
+# A preset bundles all the knobs that change between experiments:
+#   - which feature representations to use
+#   - which model families to run
+#   - which CV scheme to use
+#   - where configs and results live on disk
+#
+# The fields below mirror `scripts/benchmark/slurm/generate_configs.py` flags
+# 1:1 — see `python scripts/benchmark/slurm/generate_configs.py --help` for
+# the full menu. Add a new preset by copying the `default:` block, giving it
+# a new name, and editing the fields you care about. Select with
+#
+#   snakemake --config preset=<name>
+#
+# Every preset's `configs_dir` and `results_dir` are written relative to
+# `data_root` from config.yaml; they are *isolated*, so two presets never
+# overwrite each other's results.
+#
+# Field reference (defaults match generate_configs.py):
+#
+#   core              "rf" (random_forest) | "none"
+#   lr                "fast" (sgd_log_loss) | "classic" (logistic_regression)
+#                     | "both" | "none"
+#   gb                "fast" (lightgbm) | "fast+xgboost" | "hist" | "all"
+#                     | "none"
+#   externals         list, subset of [kover, resfinder, amrrules]; [] for none
+#   include_representations    list whitelist, or null for "all available"
+#                              (variants/snps, unitigs, gene_pa, gene_cn)
+#   exclude_models    list of canonical sklearn-tier model names to drop
+#                     even when a family flag would have included them
+#   exclude_reps_per_species   mapping species -> [reps to drop for that species]
+#   amrrules_species  list, or "ALL", or null for the script's default
+#                     (currently just Neisseria_gonorrhoeae)
+#   n_folds           int CV folds for generate_configs.py
+#   seed              int random seed *fallback*. For the 7 listed species,
+#                     `generate_configs.py::SPECIES_SEEDS` overrides this
+#                     hard-coded per species (E_coli=87, K_pne=1001,
+#                     Mtb=33, N_gono=300, S_ent=112, S_aur=278, S_pne=78).
+#                     This value only affects new species not in that dict.
+#   configs_dir       relative path under data_root for generated YAMLs
+#   results_dir       relative path under data_root for benchmark outputs
+# -----------------------------------------------------------------------------
+
+presets:
+
+  # ---------------------------------------------------------------------------
+  # default: the full ML grid — everything we run for the main paper figures.
+  # xgboost is intentionally NOT in this grid: it duplicates the lightgbm
+  # signal on these matrices and was dropped from the benchmark.
+  # ---------------------------------------------------------------------------
+  default:
+    core: rf
+    lr: fast
+    gb: fast              # lightgbm only (no xgboost, no hist_gradient_boosting)
+    externals: [kover, resfinder, amrrules]
+    include_representations: null
+    exclude_models: []
+    exclude_reps_per_species:
+      # Mtb and Salmonella don't have pangenome outputs on disk.
+      Mycobacterium_tuberculosis: [gene_pa, gene_cn]
+      Salmonella_enterica:        [gene_pa, gene_cn]
+    amrrules_species: null   # → script default (Neisseria_gonorrhoeae)
+    n_folds: 5
+    seed: 300
+    configs_dir: "benchmark_configs"
+    results_dir: "benchmark_results"
+
+  # ---------------------------------------------------------------------------
+  # unitigs_rf: cheap exploratory run — unitigs only, random forest only.
+  # Useful when iterating on a single representation on limited resources.
+  # ---------------------------------------------------------------------------
+  unitigs_rf:
+    core: rf
+    lr: none
+    gb: none
+    externals: []
+    include_representations: [unitigs]
+    exclude_models: []
+    exclude_reps_per_species: {}
+    amrrules_species: null
+    n_folds: 5
+    seed: 300
+    configs_dir: "benchmark_configs_unitigs_rf"
+    results_dir: "benchmark_results_unitigs_rf"
+
+  # ---------------------------------------------------------------------------
+  # unitigs_all: every preset model, but only on the unitigs representation.
+  # Same coverage as `default` minus snps/gene_pa/gene_cn — useful when you
+  # want a full "unitigs" cut without touching the other reps.
+  # ---------------------------------------------------------------------------
+  unitigs_all:
+    core: rf
+    lr: fast
+    gb: fast
+    externals: [kover, resfinder, amrrules]
+    include_representations: [unitigs]
+    exclude_models: []
+    exclude_reps_per_species: {}
+    amrrules_species: null
+    n_folds: 5
+    seed: 300
+    configs_dir: "benchmark_configs_unitigs_all"
+    results_dir: "benchmark_results_unitigs_all"
+
+  # ---------------------------------------------------------------------------
+  # no_unitigs: every preset model, on every rep EXCEPT unitigs.
+  # Unitigs are the slowest representation to build and to train against, so
+  # this is the right preset for fast iteration on the other reps.
+  # ---------------------------------------------------------------------------
+  no_unitigs:
+    core: rf
+    lr: fast
+    gb: fast
+    externals: [kover, resfinder, amrrules]
+    include_representations: [variants, gene_pa, gene_cn]
+    exclude_models: []
+    exclude_reps_per_species:
+      Mycobacterium_tuberculosis: [gene_pa, gene_cn]
+      Salmonella_enterica:        [gene_pa, gene_cn]
+    amrrules_species: null
+    n_folds: 5
+    seed: 300
+    configs_dir: "benchmark_configs_no_unitigs"
+    results_dir: "benchmark_results_no_unitigs"
+
+  # ---------------------------------------------------------------------------
+  # snps_only: every ML model but only on SNPs (e.g. for representation ablations).
+  # ---------------------------------------------------------------------------
+  snps_only:
+    core: rf
+    lr: fast              # sgd_log_loss only
+    gb: fast              # lightgbm only (no xgboost)
+    externals: [kover]    # kover natively works on k-mers / SNP variants
+    include_representations: [variants]    # alias for snps; whichever exists wins
+    exclude_models: []
+    exclude_reps_per_species: {}
+    amrrules_species: null
+    n_folds: 5
+    seed: 300
+    configs_dir: "benchmark_configs_snps_only"
+    results_dir: "benchmark_results_snps_only"
+
+  # ---------------------------------------------------------------------------
+  # externals_only: just the rule-based / DB tools (no ML training).
+  # Fast and useful for sanity-checking the external caches.
+  # ---------------------------------------------------------------------------
+  externals_only:
+    core: none
+    lr: none
+    gb: none
+    externals: [resfinder, amrrules]
+    include_representations: null    # generate_configs still emits per-rep yamls
+    exclude_models: []
+    exclude_reps_per_species: {}
+    amrrules_species: ALL
+    n_folds: 5
+    seed: 300
+    configs_dir: "benchmark_configs_externals"
+    results_dir: "benchmark_results_externals"
+
+  # ---------------------------------------------------------------------------
+  # smoke: the smallest plausible run end-to-end.
+  #   - one rep (gene_pa: tiny, cheap to load),
+  #   - one ML model (random_forest),
+  #   - two externals (resfinder, amrrules — DB lookups, no training),
+  #   - 2-fold CV instead of 5,
+  #   - dedicated configs_dir / results_dir so it never overwrites the real run.
+  # Use it to validate the SLURM/PBS hookup end-to-end on a brand-new tree.
+  # ---------------------------------------------------------------------------
+  smoke:
+    core: rf
+    lr: none
+    gb: none
+    externals: [resfinder, amrrules]
+    include_representations: [gene_pa]
+    exclude_models: []
+    exclude_reps_per_species:
+      # Same on-disk gaps as `default`: Mtb and Salmonella have no panta output.
+      Mycobacterium_tuberculosis: [gene_pa, gene_cn]
+      Salmonella_enterica:        [gene_pa, gene_cn]
+    amrrules_species: null
+    n_folds: 2
+    seed: 300
+    configs_dir: "benchmark_configs_smoke"
+    results_dir: "benchmark_results_smoke"
