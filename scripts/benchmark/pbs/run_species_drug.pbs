@@ -1,0 +1,126 @@
+#!/bin/bash
+# ─────────────────────────────────────────────────────────────────────
+# PBS job template for running a single benchmark experiment.
+#
+# Unlike sbatch, qsub does NOT take positional arguments; everything
+# must be passed via `qsub -v VAR=val,...`.  The launcher
+# (launch_all.pbs.sh) handles that for you.
+#
+# Direct submission (rare):
+#   qsub -v "CONFIG=/abs/path/cfg.yaml,RESULTS_DIR=/abs/path/results,EXTRA_ARGS=--resume" \
+#        run_species_drug.pbs
+#
+# Required env vars (set via -v):
+#   CONFIG          absolute path to the experiment YAML
+#   RESULTS_DIR     absolute path to the shared benchmark_results dir
+#
+# Optional env vars (with defaults):
+#   SCRIPT_DIR      defaults to "${HOME}/CABBAGE_analyses/scripts/benchmark"
+#   CONDA_HOOK      defaults to "${HOME}/miniforge3/bin/conda"
+#   CONDA_ENV       defaults to "amr_benchmark"
+#   EXTRA_ARGS      forwarded verbatim to run_experiment.py (e.g. "--resume")
+#
+# Resource requests (override at submit time with `qsub -l ...`):
+# ─────────────────────────────────────────────────────────────────────
+#PBS -N amr_bench
+#PBS -l select=1:ncpus=64:mem=375gb:cpu_type=icelake
+#PBS -l walltime=23:50:00
+#PBS -j oe
+
+
+set -uo pipefail
+
+# ── Job header ───────────────────────────────────────────────────────
+echo "Job ID:    ${PBS_JOBID:-<not in PBS>}"
+echo "Job Name:  ${PBS_JOBNAME:-<not in PBS>}"
+echo "Submit cwd: ${PBS_O_WORKDIR:-$(pwd)}"
+if [ -n "${PBS_NODEFILE:-}" ] && [ -f "${PBS_NODEFILE}" ]; then
+    echo "Node(s):   $(uniq "${PBS_NODEFILE}" | paste -sd, -)"
+fi
+#echo "NCPUs:     ${NCPUS:-${PBS_NCPUS:-unknown}}"
+echo "NODEFILE cores allocated: $PBS_NODEFILE"
+
+
+echo "Start:     $(date)"
+echo "Free mem on node:"
+free -h 2>/dev/null | head -3 || true
+start_time=$(date +%s)
+
+# ── Move to submit dir ───────────────────────────────────────────────
+if [ -n "${PBS_O_WORKDIR:-}" ]; then
+    cd "${PBS_O_WORKDIR}"
+fi
+
+# ── Conda setup ──────────────────────────────────────────────────────
+CONDA_HOOK="${CONDA_HOOK:-${HOME}/miniforge3/bin/conda}"
+CONDA_ENV="${CONDA_ENV:-amr_benchmark}"
+
+if [ -x "${CONDA_HOOK}" ]; then
+    eval "$(${CONDA_HOOK} shell.bash hook)"
+elif command -v conda >/dev/null 2>&1; then
+    eval "$(conda shell.bash hook)"
+else
+    echo "ERROR: cannot locate conda; set CONDA_HOOK to the conda binary." >&2
+    exit 2
+fi
+
+conda activate "${CONDA_ENV}"
+echo "Conda env: ${CONDA_DEFAULT_ENV:-${CONDA_ENV}}"
+echo "Python:    $(which python)"
+
+# ── Validate paths ───────────────────────────────────────────────────
+SCRIPT_DIR="${SCRIPT_DIR:-${HOME}/CABBAGE_analyses/scripts/benchmark}"
+CONFIG="${CONFIG:-}"
+RESULTS_DIR="${RESULTS_DIR:-}"
+
+if [ -z "${CONFIG}" ]; then
+    echo "ERROR: CONFIG env var must be set (qsub -v CONFIG=/path/to/cfg.yaml)." >&2
+    exit 2
+fi
+if [ ! -f "${CONFIG}" ]; then
+    echo "ERROR: CONFIG not found: ${CONFIG}" >&2
+    exit 2
+fi
+if [ -z "${RESULTS_DIR}" ]; then
+    echo "ERROR: RESULTS_DIR env var must be set (qsub -v RESULTS_DIR=/path/to/results)." >&2
+    exit 2
+fi
+if [ ! -f "${SCRIPT_DIR}/run_experiment.py" ]; then
+    echo "ERROR: run_experiment.py not found under SCRIPT_DIR=${SCRIPT_DIR}" >&2
+    exit 2
+fi
+
+mkdir -p "${RESULTS_DIR}"
+
+# Parse optional EXTRA_ARGS into an array (whitespace-split).
+EXTRA_ARGS_RAW="${EXTRA_ARGS:-}"
+extra_args_arr=()
+if [ -n "${EXTRA_ARGS_RAW}" ]; then
+    # shellcheck disable=SC2206
+    extra_args_arr=(${EXTRA_ARGS_RAW})
+fi
+
+echo "Config:     ${CONFIG}"
+echo "Results:    ${RESULTS_DIR}"
+echo "Script dir: ${SCRIPT_DIR}"
+[ "${#extra_args_arr[@]}" -gt 0 ] && echo "Extra args: ${extra_args_arr[*]}"
+echo "─────────────────────────────────────────────────"
+
+# ── Run benchmark ────────────────────────────────────────────────────
+python "${SCRIPT_DIR}/run_experiment.py" \
+    --config "${CONFIG}" \
+    --results-dir "${RESULTS_DIR}" \
+    --log-level INFO \
+    "${extra_args_arr[@]}"
+
+exit_code=$?
+
+# ── Timing ───────────────────────────────────────────────────────────
+end_time=$(date +%s)
+elapsed=$((end_time - start_time))
+echo "─────────────────────────────────────────────────"
+echo "End:       $(date)"
+echo "Elapsed:   $((elapsed / 3600))h $(((elapsed % 3600) / 60))m $((elapsed % 60))s"
+echo "Exit code: ${exit_code}"
+
+exit ${exit_code}

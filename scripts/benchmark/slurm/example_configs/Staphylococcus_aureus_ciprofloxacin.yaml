@@ -1,0 +1,88 @@
+##############################################################################
+# HPC benchmark config: Staphylococcus aureus / ciprofloxacin
+#
+# This is an example of a real experiment config for the server.
+# Adjust paths to match your HPC layout.
+##############################################################################
+
+experiment:
+  name: "S_aureus_ciprofloxacin"
+  species: "Staphylococcus_aureus"
+  antibiotic: "ciprofloxacin"
+  random_seed: 42
+
+data:
+  representations:
+    - name: variants
+      path: "/projects/b35bt/public/mnsubuga/representations/Staphylococcus_aureus/variants/matrix/snp_matrix.raw.tsv.gz"
+    - name: unitigs
+      path: "/projects/b35bt/public/mnsubuga/representations/Staphylococcus_aureus/unitigs/patterns/patterns.samples.tsv.gz"
+  phenotype:
+    path: "/projects/b35bt/public/mnsubuga/cohorts/Staphylococcus_aureus/ciprofloxacin.tsv"
+    label_column: "phenotype"
+    positive_class: "resistant"
+  clusters:
+    path: "/projects/b35bt/public/mnsubuga/clustering/Staphylococcus_aureus/poppunk_clusters/poppunk_clusters_clusters.csv"
+
+cv:
+  n_folds: 2
+  strategies:
+    - random
+    - lineage_aware
+
+models:
+  # ── Standard sklearn models ──
+  - name: random_forest
+    type: sklearn
+    params:
+      n_estimators: 500
+      max_features: "sqrt"
+      n_jobs: -1
+
+  - name: logistic_regression
+    type: sklearn
+    params:
+      C: 1.0
+      max_iter: 1000
+      solver: "saga"
+
+  - name: gradient_boosting
+    type: sklearn
+    params:
+      n_estimators: 300
+      max_depth: 6
+      learning_rate: 0.1
+
+  # ── ResFinder (pre-run cache per species) ──
+  - name: resfinder
+    type: external
+    params:
+      cache_dir: "/projects/b35bt/public/mnsubuga/resfinder_cache/Staphylococcus_aureus"
+      species: "staphylococcus aureus"
+      antibiotic: "ciprofloxacin"
+
+  # ── Kover SCM (via Singularity container) ──
+  - name: kover
+    type: external
+    params:
+      container_runtime: "singularity"
+      sif_path: "~/sif-images/kover.sif"
+      model_type: "scm"
+      max_rules: 10
+      p: "0.1 1.0 10.0"
+      hp_choice: "bound"
+      scm_model_type: "conjunction disjunction"
+      n_cpu: 72
+
+evaluation:
+  metrics:
+    - accuracy
+    - precision
+    - recall
+    - f1
+    - f1_macro
+    - auroc
+    - auprc
+    - mcc
+    - specificity
+  resampling: null

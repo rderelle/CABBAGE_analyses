@@ -1,0 +1,68 @@
+# =============================================================================
+# SLURM execution profile
+# =============================================================================
+#
+# Activate with:
+#   snakemake <target> --profile profiles/slurm
+#
+# Requires `snakemake-executor-plugin-slurm` (installed alongside snakemake
+# in the workflow env). Each rule's `resources:` block supplies mem_mb /
+# runtime / slurm_partition / threads; the SLURM executor translates those
+# into --mem / --time / --partition / --cpus-per-task automatically.
+#
+# Default partition mapping (edit species_resources.yaml to change):
+#
+#   default tier   →  genoa            (cohorts, gene_pa/cn, figures, ...)
+#   N. gonorrhoeae →  genoa            (~245 GiB)
+#   S. aureus      →  genoa            (~245 GiB)
+#   S. pneumoniae  →  genoa-1024       (~384 GiB)
+#   K. pneumoniae  →  genoa-1024       (~384 GiB)
+#   S. enterica    →  genoa-1024       (~768 GiB)
+#   M. tuberculosis→  genoa-1024       (~1.5 TiB)
+#   E. coli        →  genoa-1024       (~1.5 TiB)
+# -----------------------------------------------------------------------------
+
+executor: slurm
+
+# Up to N submitted jobs at a time. Bump for big back-fill campaigns.
+jobs: 100
+
+# Default resources used when a rule doesn't specify its own. Rules in this
+# workflow always do, so this section is really a "safety net" for ad-hoc
+# rules added later.
+default-resources:
+  slurm_partition: "genoa"
+  runtime: 240        # minutes
+  mem_mb: 32000
+  cpus_per_task: 4
+
+# Retry on infrastructure-level failures (preemption, node death).
+restart-times: 1
+
+# Keep SLURM-side log files even after a job succeeds. By default the
+# snakemake-executor-plugin-slurm deletes successful jobs' .snakemake/slurm_logs
+# entries (with the slightly misleading "Cleaning up SLURM log files older than
+# 10 day(s)." message). Keeping them is a cheap insurance for debugging — the
+# files are small, sit outside the bulk results tree, and pair naturally with
+# the rule's own log (`workflow/logs/<rule>/<wildcards>.log`).
+slurm-keep-successful-logs: true
+
+# Only consider mtime changes for rerun decisions. The Snakefile uses
+# ancient() on inputs that shouldn't trigger reruns (master files, scripts),
+# so this is mostly here to suppress code-checksum-based reruns when the
+# workflow is updated.
+rerun-triggers: [mtime]
+
+# Activate the per-rule conda environment declared in the rule body.
+use-conda: true
+software-deployment-method: [conda]
+
+# Print rule outputs to stderr in real time. Useful for debugging long jobs.
+printshellcmds: true
+
+# Keep going on transient job failures — one bad species/drug shouldn't
+# block the other 149.
+keep-going: true
+
+# Don't fight other users' cluster usage on a heavily-loaded login node.
+latency-wait: 90       # seconds: NFS lag tolerance after a job ends

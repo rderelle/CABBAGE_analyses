@@ -1,0 +1,78 @@
+{
+  "fold": 0,
+  "model_type": "disjunction",
+  "rules": [
+    {
+      "feature": "P0449169",
+      "condition": "presence",
+      "importance": 1.0
+    }
+  ],
+  "kover_metrics": {
+    "test": {
+      "fp": [
+        0
+      ],
+      "f1_score": [
+        1.0
+      ],
+      "risk": [
+        0.0
+      ],
+      "recall": [
+        1.0
+      ],
+      "sensitivity": [
+        1.0
+      ],
+      "precision": [
+        1.0
+      ],
+      "tp": [
+        8
+      ],
+      "tn": [
+        3
+      ],
+      "specificity": [
+        1.0
+      ],
+      "fn": [
+        0
+      ]
+    },
+    "train": {
+      "fp": [
+        57
+      ],
+      "f1_score": [
+        0.989184826472962
+      ],
+      "risk": [
+        0.011292769256699815
+      ],
+      "recall": [
+        0.9875906526994359
+      ],
+      "sensitivity": [
+        0.9875906526994359
+      ],
+      "precision": [
+        0.990784155214228
+      ],
+      "tp": [
+        6128
+      ],
+      "bound": 0.002660248608474025,
+      "tn": [
+        5604
+      ],
+      "specificity": [
+        0.9899311075781664
+      ],
+      "fn": [
+        77
+      ]
+    }
+  }
+}

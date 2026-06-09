@@ -1,0 +1,18 @@
+# =============================================================================
+# Local execution profile (no cluster)
+# =============================================================================
+#
+# Activate with:
+#   snakemake <target> --profile profiles/local
+#
+# Useful for debugging — runs jobs serially on the current machine. Cluster
+# submission is not used; the rule's mem_mb / threads / runtime become
+# advisory only.
+# -----------------------------------------------------------------------------
+
+cores: 4
+use-conda: true
+software-deployment-method: [conda]
+rerun-triggers: [mtime]
+keep-going: true
+printshellcmds: true

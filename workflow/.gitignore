@@ -1,0 +1,6 @@
+# Snakemake runtime
+.snakemake/
+logs/
+
+# Local profile / config overrides
+profiles/*/local.yaml
