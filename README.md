@@ -1,4 +1,76 @@
-Official (but private) repo for the AMR genotype/phenotype heritability and ML benchmarking.
+# CABBAGE analyses
+
+Official (but private) repo for the AMR genotype/phenotype heritability and
+ML benchmarking.
+
+It takes bacterial assemblies from end to end: build **per-(species, drug)
+cohorts** from the master phenotype file → turn each species' genomes into
+several **genomic feature matrices** (SNP/variant, unitig, gene
+presence/absence, gene copy-number) → assign **lineage clusters** for
+population-aware cross-validation → run a reproducible **ML benchmark**
+across representations × models × CV strategies → produce **figures** and
+**SHAP explanations**. A thin **Snakemake workflow** wraps all of this so
+the whole thing runs with one command per stage, but every script is still
+runnable directly (see [Snakemake workflow](#snakemake-workflow-orchestration)).
+
+### Pipeline at a glance
+
+```
+                        master_file_vX.tsv.gz  (phenotypes)
+                                  │
+                                  ▼
+                       ┌──────────────────────┐
+                       │  cohorts.py           │  Layer 0 — per-(species, drug) cohorts
+                       └──────────┬───────────┘
+                                  │  assemblies_input.tsv  +  per-drug R/S labels
+            ┌────────────────┬────┴───────────┬────────────────┐
+            ▼                ▼                ▼                ▼
+      ┌───────────┐   ┌───────────┐    ┌───────────┐   ┌───────────┐
+      │  snps/    │   │ unitigs/  │    │  genes/   │   │clustering/│  Layer 1 — representations
+      │ variants  │   │ unitigs   │    │gene_pa/cn │   │ lineages  │   (+ lineage labels)
+      └─────┬─────┘   └─────┬─────┘    └─────┬─────┘   └─────┬─────┘
+            └────────────────┴───────┬────────┴────────────────┘
+                                     ▼
+                       ┌──────────────────────┐
+                       │  scripts/benchmark/   │  Layer 2 — ML benchmark
+                       │  rep × model × cv     │  → master_log.tsv + per-run artifacts
+                       └──────────┬───────────┘
+                            ┌─────┴─────┐
+                            ▼           ▼
+                   ┌──────────────┐ ┌──────────────────┐
+                   │visualisation/│ │ explainability/  │  Layer 3 — figures & SHAP
+                   └──────────────┘ └──────────────────┘
+
+   workflow/  ── Snakemake orchestrator wrapping every layer above ──▶ (SLURM / PBS / local)
+```
+
+### Repository layout
+
+| Path | Purpose | Detailed docs |
+| --- | --- | --- |
+| `scripts/cohorts.py` | Build per-(species, drug) cohorts from the master phenotype file | [below](#cohort-stratification-species--antibiotic) |
+| `scripts/snps/` | SNP/variant presence-absence matrix (snippy) | [below](#snp-calling--snp-presenceabsence-matrix) |
+| `scripts/unitigs/` | Unitig presence-absence matrix (BCALM2 / unitig-caller) | [below](#unitig-presenceabsence-matrix-pattern-collapsed) |
+| `scripts/genes/` | Gene presence-absence + gene copy-number matrices (pangenome) | [below](#gene-matrices-presenceabsence--copy-number) |
+| `scripts/clustering/` | Lineage cluster labels for lineage-aware CV (PopPUNK / fastlin) | [below](#lineage-clustering) |
+| `scripts/benchmark/` | The ML benchmark pipeline (training, evaluation, logging) | [`scripts/benchmark/README.md`](scripts/benchmark/README.md) |
+| `scripts/benchmark/visualisation/` | Figures from `master_log.tsv` | [`visualisation/README.md`](scripts/benchmark/visualisation/README.md) |
+| `scripts/benchmark/explainability/` | Opt-in SHAP layer over finished runs | [`explainability/README.md`](scripts/benchmark/explainability/README.md) |
+| `scripts/utils/` | Helpers: feature-threshold sweep, cluster-transfer packaging | [below](#utilities) |
+| `workflow/` | Snakemake orchestrator wrapping every layer | [`workflow/README.md`](workflow/README.md) |
+| `master_file_vX.tsv.gz` | Master phenotype + provenance table (input to everything) | [below](#data) |
+
+### Contents
+
+1. [Data](#data)
+2. [Cohort stratification](#cohort-stratification-species--antibiotic)
+3. [SNP / variant matrix](#snp-calling--snp-presenceabsence-matrix)
+4. [Gene matrices (presence/absence + copy-number)](#gene-matrices-presenceabsence--copy-number)
+5. [Unitig matrix](#unitig-presenceabsence-matrix-pattern-collapsed)
+6. [Lineage clustering](#lineage-clustering)
+7. [ML benchmarking](#ml-benchmarking)
+8. [Snakemake workflow](#snakemake-workflow-orchestration)
+9. [Utilities](#utilities)
 
 ------------------------------------------------------------------------
 ### data
@@ -52,9 +124,8 @@ cohorts/
 
 - `samples.tsv` — every unique biosample for the species.
 - `assemblies_input.tsv` — headerless 2-column TSV (`isolate<TAB>path`)
-  consumable by `snps.py --infile`, `gene_matrix.py --infile`, and
-  `unitigs/pipeline.py --infile`.  Only written when `--assemblies-root`
-  is provided.
+  consumable by `snps/pipeline.py --infile` and `unitigs/pipeline.py
+  --infile`.  Only written when `--assemblies-root` is provided.
 
 **Antibiotic cohort files** (Layer 2 — ML benchmarking):
 
@@ -110,91 +181,145 @@ python scripts/cohorts.py \
     --assemblies-root /path/to/cabbagedata/ATB_assemblies
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--master` | Master phenotype TSV or TSV.GZ (required). |
-| `-o / --outdir` | Output directory (required). |
-| `--binary / --no-binary` | Keep only R vs S (default: on). |
-| `--patric-min N` | Keep combos with >= N R+S rows in PATRIC. |
+| Flag                         | Description                                                                                    |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- |
+| `--master`                   | Master phenotype TSV or TSV.GZ (required).                                                     |
+| `-o / --outdir`              | Output directory (required).                                                                   |
+| `--binary / --no-binary`     | Keep only R vs S (default: on).                                                                |
+| `--patric-min N`             | Keep combos with >= N R+S rows in PATRIC.                                                      |
 | `--include-cabbage-enriched` | Also include combos below PATRIC threshold but with >= `--cabbage-enriched-min` total entries. |
-| `--cabbage-enriched-min N` | Minimum total R+S for CABBAGE-enriched tier (default: 500). |
-| `--min-samples N` | Drop cohorts with fewer than N total entries. |
-| `--min-per-class N` | Require >= 2 classes each with >= N entries. |
-| `--species` | Restrict to one species. |
-| `--antibiotic` | Restrict to one antibiotic. |
-| `--assemblies-root` | Resolve assembly paths and write `assemblies_input.tsv`. |
+| `--cabbage-enriched-min N`   | Minimum total R+S for CABBAGE-enriched tier (default: 500).                                    |
+| `--min-samples N`            | Drop cohorts with fewer than N total entries.                                                  |
+| `--min-per-class N`          | Require >= 2 classes each with >= N entries.                                                   |
+| `--species`                  | Restrict to one species.                                                                       |
+| `--antibiotic`               | Restrict to one antibiotic.                                                                    |
+| `--assemblies-root`          | Resolve assembly paths and write `assemblies_input.tsv`.                                       |
 
 ------------------------------------------------------------------------
 
 ### SNP calling + SNP presence/absence matrix
 
-Requirement: snippy (bioconda install).<br/>
+Requirements: snippy >= 4.6 (bioconda).
 
-The SNP calling and matrix construction are performed using the script
-`snps.py` via its subcommands `call` and `matrix`.
+The SNP pipeline lives in `scripts/snps/` with three modules:
 
-##### Option A --- input as a directory (`--indir`)
+| Module        | Role                                                                              |
+| ------------- | --------------------------------------------------------------------------------- |
+| `call.py`     | Step 1 — Run Snippy per isolate (parallel), filter by VCF INFO `TYPE`               |
+| `matrix.py`   | Step 2 — Build raw matrix, apply site-level filtering, collapse co-occurring SNPs |
+| `pipeline.py` | Orchestrator — runs both steps end-to-end                                         |
 
-When `--indir` is used, assembly filenames (minus extensions) become
-sample names in the final matrix.
+**Key improvements over the original single-file `snps.py`:**
 
-``` bash
-# Step 1: SNP calling
-./snps.py call --indir assemblies/ -r ref.fa -o out_snippy -t 8
+- **Parallel Snippy execution** via `ProcessPoolExecutor` (like the unitig pipeline)
+- **Configurable INFO `TYPE` filter** — default keeps **snp**, **ins**, and
+  **del** (Snippy labels); use **`--only-snps`** for SNPs only, or
+  **`--variant-types`** for e.g. `mnp` / `complex`
+- **Site-level filtering** (`--min-present`, `--min-absent`) removes singletons
+  and near-constant sites before ML
+- **Pattern collapsing** — co-occurring SNPs with identical presence/absence
+  vectors are merged into a single pattern (same logic as unitig patterns)
+- **Summary report** + gzip companion outputs for all large files
+- **AF threshold default = 0.8** (AO/DP) — use **`--freq-threshold 0.0`**
+  if you want to retain low-support calls (e.g. assembly pseudo-read mode)
 
-# Resume SNP calling (if job stopped)
-./snps.py call --indir assemblies/ -r ref.fa -o out_snippy -t 8 --resume
-
-# Step 2: Build matrix
-./snps.py matrix --indir out_snippy/ -o final_matrix.tsv
-```
-
-##### Option B --- input as a 2-column TSV mapping file (`--infile`)
-
-If `--infile` is used, the TSV file must have **no header** and
-contain: - column 1: sample/isolate name - column 2: path to the input
-file
-
-For `call`, column 2 must point to an **assembly** file:
-
-biosample1`<TAB>`/path/to/assembly1.fas.gz\
-biosample2`<TAB>`/path/to/assembly2.fas.gz\
-biosample3`<TAB>`/path/to/assembly3.fas.gz
+#### Full pipeline (recommended)
 
 ``` bash
-# Step 1: SNP calling (from mapping file)
-./snps.py call --infile assemblies.tsv -r ref.fa -o out_snippy -t 8
-
-# Step 2: Build matrix (from mapping file)
-# Here column 2 must point to the per-isolate filtered SNP TSV files.
-./snps.py matrix --infile filtered_snps.tsv -o final_matrix.tsv
+python scripts/snps/pipeline.py \
+    --infile assemblies_input.tsv -r ref.fasta \
+    -o snp_output/ -t 64 --min-present 2 --min-absent 2
 ```
 
-Example `filtered_snps.tsv` (no header), produced after running `call`:
 
-biosample1`<TAB>`out_snippy/biosample1.snps.filtered.tsv\
-biosample2`<TAB>`out_snippy/biosample2.snps.filtered.tsv\
-biosample3`<TAB>`out_snippy/biosample3.snps.filtered.tsv
+
+`-t` is the total CPU budget.  Step 1 automatically partitions into
+parallel Snippy jobs (4 threads each by default), so `-t 64` runs 16
+isolates concurrently.
+
+Creates:
+
+```
+snp_output/
+├── calls/                         # per-isolate filtered SNP TSVs
+│   ├── SAMN1.snps.filtered.tsv
+│   └── ...
+└── matrix/
+    ├── snp_matrix.raw.tsv(.gz)    # unfiltered matrix (all sites)
+    ├── snp_matrix.tsv(.gz)        # filtered + collapsed ML-ready matrix
+    ├── snp_matrix.pattern_map.tsv # pattern_id → snp_id mapping
+    ├── snp_matrix.pattern_stats.tsv
+    └── snp_matrix.summary.txt     # processing summary
+```
+
+#### Running steps individually
+
+``` bash
+# Step 1: Parallel Snippy calling
+python scripts/snps/call.py \
+    --infile assemblies_input.tsv -r ref.fasta \
+    -o snp_output/calls -t 64 --resume
+
+# Step 2: Build matrix with filtering
+python scripts/snps/matrix.py \
+    --indir snp_output/calls -o snp_output/matrix \
+    --min-present 2 --min-absent 2
+```
+
+| Flag                   | Description                                                      |
+| ---------------------- | ---------------------------------------------------------------- |
+| `--indir` / `--infile` | Assemblies directory or 2-col TSV (`isolate<TAB>path`).          |
+| `-r / --ref`           | Reference genome FASTA (required for `call`).                    |
+| `-t / --threads`       | Total CPU budget (auto-partitioned for Step 1).                  |
+| `--freq-threshold`     | AF filter on top of snps.filt.vcf (default: **0.8**).          |
+| `--only-snps`          | Keep only `TYPE=snp` (default: snp + ins + del).                 |
+| `--variant-types LIST` | Override allowed INFO types, e.g. `snp,mnp,ins,del,complex`.   |
+|                        | (Replaces the old “keep everything” `--include-indels` mode.)    |
+| `--min-present K`      | Keep sites present in >= K samples (default: 1).                 |
+| `--min-absent A`       | Keep sites absent in >= A samples (default: 0).                  |
+| `--no-collapse`        | Skip pattern collapsing (keep individual SNP sites).             |
+| `--resume`             | Skip isolates/matrices that already exist.                       |
+
+
 
 ------------------------------------------------------------------------
 
-### Gene presence/absence matrix
+### Gene matrices (presence/absence + copy-number)
 
-Requirement: none.
+Requirement: none (the pangenome itself is built upstream by Panaroo /
+PanTA / PIRATE / Roary; these scripts only post-process its output).
+
+The gene representations live in `scripts/genes/` and turn a pangenome
+into ML-ready matrices compatible with the benchmark's
+`data_loader.load_feature_matrix` (samples × features, gzip companion):
+
+| Module      | Input                              | Output representation                          |
+| ----------- | ---------------------------------- | ---------------------------------------------- |
+| `gene_pa.py`| `gene_presence_absence.Rtab`       | `gene_pa` — binary presence/absence, **pattern-collapsed** like SNPs/unitigs |
+| `gene_cn.py`| PanTA `clusters.json`              | `gene_cn` — integer **copy-number** per gene cluster |
+
+Both apply the same prevalence filtering (`--min-present` / `--min-absent`)
+used elsewhere in the repo, and write `<prefix>.tsv(.gz)` plus
+`*.pattern_map`/`*.cluster_map`, `*_stats`, and a `*.summary.txt`.
 
 ``` bash
-# From a directory of gzipped proteomes (default: UniRef90 classification)
-./gene_matrix.py --indir proteomes_gz/ -o gene_presence_absence.tsv
+# Gene presence/absence: collapse a pangenome Rtab into ML-ready patterns
+python scripts/genes/gene_pa.py \
+    --input gene_presence_absence.Rtab \
+    -o representations/<Species>/gene_pa \
+    --min-present 2 --min-absent 2 --gzip-outputs
 
-# From a directory using UniRef50 instead of UniRef90
-./gene_matrix.py --indir proteomes_gz/ --uniref 50 -o gene_presence_absence.tsv
-
-# From a 2-column mapping file (isolate<TAB>path_to_gzipped_fasta)
-./gene_matrix.py --infile isolates_and_paths.tsv -o gene_presence_absence.tsv
+# Gene copy-number: build an integer CN matrix from PanTA clusters.json
+python scripts/genes/gene_cn.py \
+    --clusters clusters.json \
+    -o representations/<Species>/gene_cn \
+    --min-present 2 --min-absent 2 --gzip-outputs
 ```
 
-Same logic for sample names with `--indir` and `--infile` as in
-`snps.py`.
+`gene_pa` collapses genes with identical presence/absence vectors into a
+single pattern (`--no-collapse` to disable). `gene_cn` keeps integer
+counts and only collapses with an explicit `--collapse` (rarely useful,
+since integer profiles are far more diverse than binary ones).
 
 ------------------------------------------------------------------------
 
@@ -213,7 +338,8 @@ a **direct mode** (unitig-caller only, 2 steps) and a **full mode**
 (BCALM2 + unitig-caller, 3 steps).  Both produce the same final matrix.
 Steps can also be run individually.
 
-Same `--indir` / `--infile` input logic as `snps.py` and `gene_matrix.py`.
+Same `--indir` / `--infile` input logic as the SNP and gene matrix
+pipelines.
 
 #### What are patterns?
 
@@ -251,10 +377,10 @@ python scripts/unitigs/pipeline.py \
 
 Creates two subdirectories:
 
-| Directory                | Contents                                              |
-|--------------------------|-------------------------------------------------------|
-| `unitig_output/graph/`   | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
-| `unitig_output/patterns/`| Filtered pattern matrix (ML-ready) + metadata         |
+| Directory                 | Contents                                              |
+| ------------------------- | ----------------------------------------------------- |
+| `unitig_output/graph/`    | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
+| `unitig_output/patterns/` | Filtered pattern matrix (ML-ready) + metadata         |
 
 #### Full pipeline (with BCALM2)
 
@@ -279,11 +405,11 @@ use the full thread count for `unitig-caller`.
 
 This creates three subdirectories:
 
-| Directory                | Contents                                              |
-|--------------------------|-------------------------------------------------------|
-| `unitig_output/unitigs/` | Per-sample unitig FASTAs from BCALM2 (subfolders)     |
-| `unitig_output/graph/`   | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
-| `unitig_output/patterns/`| Filtered pattern matrix (ML-ready) + metadata         |
+| Directory                 | Contents                                              |
+| ------------------------- | ----------------------------------------------------- |
+| `unitig_output/unitigs/`  | Per-sample unitig FASTAs from BCALM2 (subfolders)     |
+| `unitig_output/graph/`    | Coloured de Bruijn graph, `calls.rtab`, feature FASTA |
+| `unitig_output/patterns/` | Filtered pattern matrix (ML-ready) + metadata         |
 
 Both modes produce the same ML-ready matrix at
 `unitig_output/patterns/patterns.samples.tsv` (isolates x patterns, 0/1
@@ -358,19 +484,21 @@ not need the graph files (the feature FASTA is always written).
 ```
 unitig_output/patterns/
 ├── patterns.rtab               # pattern matrix (patterns × samples, 0/1)
+├── patterns.rtab.gz            # gzipped companion 
 ├── patterns.samples.tsv        # ML-ready matrix (isolates × patterns, 0/1)
+├── patterns.samples.tsv.gz     # gzipped companion
 ├── patterns.pattern_map.tsv    # pattern_id → constituent unitig sequences
 ├── patterns.pattern_stats.tsv  # prevalence + number of unitigs per pattern
 └── patterns.summary.txt        # human-readable processing summary
 ```
 
-| File | Description |
-|------|-------------|
-| `patterns.samples.tsv` | The matrix you feed to ML.  Rows = isolates, columns = pattern IDs, values = 0/1. |
-| `patterns.rtab` | Same data transposed (patterns as rows).  Useful for tools that expect the rtab convention. |
-| `patterns.pattern_map.tsv` | Two columns: `pattern_id` and `unitig_id`.  Each pattern maps to one or more unitig sequences.  Use this to trace a significant pattern back to its biological components. |
-| `patterns.pattern_stats.tsv` | Three columns: `pattern_id`, `prevalence` (number of samples carrying it), `n_unitigs_in_pattern`. |
-| `patterns.summary.txt` | Filter counts, collapse statistics, pattern size distribution. |
+| File                             | Description                                                                                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `patterns.samples.tsv` (+ `.gz`) | ML-ready matrix: isolates × patterns, 0/1 values.  Sample-major layout loaded directly by `benchmark.data_loader.load_feature_matrix`.                            |
+| `patterns.rtab` (+ `.gz`)        | The same matrix in reference (patterns × samples) layout — the raw pyseer/unitig-caller-style orientation before transposition.                                            |
+| `patterns.pattern_map.tsv`       | Two columns: `pattern_id` and `unitig_id`.  Each pattern maps to one or more unitig sequences.  Use this to trace a significant pattern back to its biological components. |
+| `patterns.pattern_stats.tsv`     | Three columns: `pattern_id`, `prevalence` (number of samples carrying it), `n_unitigs_in_pattern`.                                                                         |
+| `patterns.summary.txt`           | Filter counts, collapse statistics, pattern size distribution.                                                                                                             |
 
 #### Validation on new data
 
@@ -379,10 +507,10 @@ To score new isolates on the same feature space as the training set
 `--unitigs` (the training feature FASTA) but differ in the input
 population:
 
-| Mode | Input | Columns in output | Use case |
-|------|-------|-------------------|----------|
-| `--query --refs --unitigs` | New assemblies | New samples | Score new isolates on the training feature space (validation / deployment) |
-| `--query --graph --colours --unitigs` | Existing graph | Training samples | Re-query a different unitig set against the same training population |
+| Mode                                  | Input          | Columns in output | Use case                                                                   |
+| ------------------------------------- | -------------- | ----------------- | -------------------------------------------------------------------------- |
+| `--query --refs --unitigs`            | New assemblies | New samples       | Score new isolates on the training feature space (validation / deployment) |
+| `--query --graph --colours --unitigs` | Existing graph | Training samples  | Re-query a different unitig set against the same training population       |
 
 To score **new isolates**, create a plain text file listing one assembly
 path per line (not a TSV, assemblies must be decompressed):
@@ -440,3 +568,103 @@ python scripts/unitigs/graph.py --indir unitig_fastas/ -o graph_out/ -t 8 \
 python scripts/unitigs/patterns.py --input graph_out/calls.rtab -o patterns_out/ \
     --min-present 2 --min-absent 2
 ```
+
+------------------------------------------------------------------------
+
+### Lineage clustering
+
+The benchmark's `lineage_aware` cross-validation needs a **population
+structure label** per isolate so that folds split by lineage instead of
+randomly (preventing optimistic leakage between near-clonal genomes).
+These labels live under `clustering/` and are produced two ways:
+
+- **PopPUNK** (external) — the default for most species; produces a
+  `poppunk_clusters_clusters.csv` (`Taxon,Cluster`).
+- **`scripts/clustering/fastlin_to_clusters.py`** — *M. tuberculosis* is
+  not PopPUNK-compatible, so we use [fastlin](https://github.com/rderelle/fastlin)
+  lineage calls as a proxy and convert them to the same CSV layout:
+
+``` bash
+python scripts/clustering/fastlin_to_clusters.py \
+    --fastlin out_fastlin.txt \
+    --out-dir clustering/Mycobacterium_tuberculosis
+```
+
+This emits `fastlin_clusters_clusters.csv` (same `Taxon,Cluster` schema as
+PopPUNK, so the benchmark consumes either interchangeably) plus a
+`fastlin_cluster_map.tsv` audit file. The resulting cluster column is what
+`fold_generator.py` groups on for `cv.strategy: lineage_aware`.
+
+------------------------------------------------------------------------
+
+### ML benchmarking
+
+`scripts/benchmark/` is the heart of the repo: a YAML-driven pipeline that
+trains and evaluates AMR genotype→phenotype models across every
+**representation × model × CV strategy** combination and logs one row per
+fold to a single append-only `master_log.tsv`.
+
+- **Representations:** `variants` (SNPs), `unitigs`, `gene_pa`, `gene_cn`
+  (the Layer-1 matrices above).
+- **Models:** scikit-learn (`random_forest`, `gradient_boosting`,
+  `hist_gradient_boosting`, `logistic_regression`, `sgd_log_loss`, `mlp`,
+  `svm`), `xgboost`/`lightgbm`, plus rule/database tools `kover`,
+  `resfinder`, and `amrrules` — all behind one `BaseModel` interface.
+- **CV strategies:** `random`, `lineage_aware` (uses the cluster labels
+  above), and a `phylogeny_aware` stub.
+- **Outputs:** per-run `predictions.csv`, `fold_indices.json`, and a
+  `config_snapshot.yaml`, all under
+  `<results>/<species>/<drug>/<rep>/<model>/<cv>/<run_id>/`.
+
+``` bash
+# Run one experiment directly (no scheduler)
+python scripts/benchmark/run_experiment.py \
+    --config benchmark_configs/<Species>/<Species>_<drug>.yaml \
+    --results-dir results/
+```
+
+The full module-by-module reference and the pre-Snakemake (manual) launch
+flow live in **[`scripts/benchmark/README.md`](scripts/benchmark/README.md)**.
+Figures and SHAP have their own docs:
+**[`visualisation/README.md`](scripts/benchmark/visualisation/README.md)** and
+**[`explainability/README.md`](scripts/benchmark/explainability/README.md)**.
+
+------------------------------------------------------------------------
+
+### Snakemake workflow (orchestration)
+
+`workflow/` is a thin [Snakemake](https://snakemake.readthedocs.io/) layer
+that *calls* the scripts above with the same arguments collaborators
+already use — it does not replace them. What it adds:
+
+- a single `snakemake <target>` entry point per stage (`cohorts`,
+  representations, `clustering`, `benchmark`, `figures`, `explain`),
+- per-(species, drug) tracking, so each pair is its own job and is never
+  re-run once finished,
+- file-presence resume that honours existing cohorts/representations/results,
+- named **presets** bundling "which reps × which models × where output goes",
+- profile-driven submission for **SLURM** and **PBS** (and a local profile).
+
+``` bash
+# Dispatch one SLURM job per (species, drug) pair
+snakemake benchmark --profile workflow/profiles/slurm
+
+# Run a single pair
+snakemake bm --profile workflow/profiles/slurm --config species=<sp> drug=<ab>
+```
+
+Because the underlying scripts are unchanged, the manual `sbatch ... <yaml>`
+flow still works exactly as before. See
+**[`workflow/README.md`](workflow/README.md)** for the full target reference
+and the old→new command translation table.
+
+------------------------------------------------------------------------
+
+### Utilities
+
+Small helpers under `scripts/utils/`:
+
+| Script | Purpose |
+| --- | --- |
+| `threshold_sweep.py` | Preview how many features survive at different `--min-present` / `--min-absent` cut-offs across all `<species>/<representation>` matrices — reusing the existing `*_stats.tsv`/`summary.txt`, so it answers *"what do we lose at 5/5 or 10/10?"* **without** re-running any patterns pipeline. |
+| `prepare_transfer_payload.sh` | Pack a transfer payload for cluster migration. `MODE=full` bundles data + caches + previous results + code; `MODE=code` packs only the repository (`workflow/` + `scripts/` + `master_file_v4.tsv.gz`) to upgrade an already-extracted payload without re-sending the data. |

@@ -1,0 +1,75 @@
+# =============================================================================
+# CABBAGE Snakemake workflow — top-level Snakefile
+# =============================================================================
+#
+# Canonical invocation:
+#
+#   cd CABBAGE_analyses/workflow
+#   snakemake -n                # dry run
+#   snakemake all -c <ncpu>     # local run
+#   snakemake all --profile profiles/slurm   # cluster run (added in Stage 8)
+#
+# Override the active preset with `--config preset=<name>`. Presets are
+# defined in config/presets.yaml.
+# -----------------------------------------------------------------------------
+
+from snakemake.utils import min_version
+min_version("7.0")
+
+configfile: "config/config.yaml"
+
+include: "rules/common.smk"
+
+# Rule modules are added stage by stage; uncomment each as it lands.
+include: "rules/cohorts.smk"
+include: "rules/representations.smk"
+include: "rules/clustering.smk"
+include: "rules/benchmark.smk"
+include: "rules/figures.smk"
+include: "rules/explain.smk"
+
+
+# -----------------------------------------------------------------------------
+# Top-level targets
+# -----------------------------------------------------------------------------
+# `all` runs the entire pipeline for the active preset: cohorts ->
+# representations -> clusters -> generate_configs -> benchmark -> figures.
+# The explainability stage is intentionally NOT in `all` — run
+# `snakemake explain` explicitly when you want it.
+rule all:
+    input:
+        FIGURES_ROOT / "data" / "master_log.tsv",
+    default_target: True
+
+
+# -----------------------------------------------------------------------------
+# Convenience: show what the active preset and config resolved to.
+# Run with: `snakemake show_config --quiet`
+# -----------------------------------------------------------------------------
+rule show_config:
+    run:
+        print("--- CABBAGE workflow configuration -----------------------------")
+        print(f"  workflow dir : {WORKFLOW_DIR}")
+        print(f"  repo root    : {REPO_ROOT}")
+        print(f"  data root    : {DATA_ROOT}")
+        print(f"  master file  : {MASTER_FILE}")
+        print(f"  preset       : {PRESET['name']}")
+        print(f"    configs    : {PRESET['configs_dir']}")
+        print(f"    results    : {PRESET['results_dir']}")
+        print(f"    core / lr / gb : {PRESET['core']} / {PRESET['lr']} / {PRESET['gb']}")
+        print(f"    externals  : {PRESET['externals']}")
+        print(f"    models     : {preset_model_names()}")
+        print(f"    cv folds   : {PRESET['n_folds']}  seed(fallback)={PRESET['seed']}")
+        if PRESET.get("include_representations"):
+            print(f"    reps (whitelist): {PRESET['include_representations']}")
+        if PRESET.get("exclude_reps_per_species"):
+            print(f"    reps (per-species drops):")
+            for sp, drops in PRESET["exclude_reps_per_species"].items():
+                print(f"      {sp}: {drops}")
+        print(f"  species ({len(active_species())}):")
+        _seeds = (_load_yaml(_RESOURCES_PATH).get("random_seeds") or {})
+        for sp in active_species():
+            reps = preset_representations_for_species(sp)
+            seed = _seeds.get(sp, PRESET["seed"])
+            print(f"    - {sp:30s}  seed={seed:<5d}  reps={reps}")
+        print("----------------------------------------------------------------")

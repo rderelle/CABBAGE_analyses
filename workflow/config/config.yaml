@@ -1,0 +1,100 @@
+# =============================================================================
+# CABBAGE Snakemake workflow — top-level configuration
+# =============================================================================
+#
+# Override on the command line with e.g.
+#   snakemake --config preset=unitigs_rf data_root=/scratch/$USER/cabbage
+#
+# All other knobs (which representations, which models, which directories,
+# which CV scheme) live in config/presets.yaml and are selected via `preset`.
+# -----------------------------------------------------------------------------
+
+# Absolute root holding cohorts/, representations/, externals/, benchmark_results/
+# This is the same path used by every existing script today.
+data_root: "/path/to/cabbagedata/cabbage_payload"
+
+# Master phenotype table (path is relative to the repository root).
+# Used by `cohorts.py`. Bump this string when a new master file is published.
+master_file: "master_file_v4.tsv.gz"
+
+# Which preset to use unless one is given on the command line.
+# Defined in config/presets.yaml.
+preset: "default"
+
+# Species that should be considered by the workflow.
+# Comment out or remove a row to skip a species entirely.
+species:
+  - Escherichia_coli
+  - Klebsiella_pneumoniae
+  - Mycobacterium_tuberculosis
+  - Neisseria_gonorrhoeae
+  - Salmonella_enterica
+  - Staphylococcus_aureus
+  - Streptococcus_pneumoniae
+
+# -----------------------------------------------------------------------------
+# Conda environments
+# -----------------------------------------------------------------------------
+# Snakemake invokes each rule inside the environment named here. These names
+# must already exist on the cluster (see workflow/README.md for setup).
+conda_envs:
+  amr_benchmark: "amr_benchmark"   # pandas / sklearn / xgboost / lightgbm / pyyaml
+  snippy: "snippy-4.6"             # SNP calling (snippy)
+  bcalm: "bcalm"                   # unitig construction (bcalm + unitig-caller)
+  resfinder: "resfinder"           # ResFinder + its DB
+  fastlin: "fastlin"               # fastlin for M. tuberculosis lineage clustering
+
+# -----------------------------------------------------------------------------
+# Cohort generation
+# -----------------------------------------------------------------------------
+# Flags appended to `python scripts/cohorts.py --master ... -o cohorts/ ...`.
+# The defaults below mirror the canonical CABBAGE selection
+# (PATRIC-baseline >= 500, plus CABBAGE-enriched, >=100 per class).
+# Change only if you understand the cohorting consequences.
+cohorts:
+  flags:
+    - "--binary"
+    - "--patric-min"
+    - "500"
+    - "--include-cabbage-enriched"
+    - "--min-per-class"
+    - "100"
+
+# -----------------------------------------------------------------------------
+# Per-species upstream inputs (used only when (re)building representations)
+# -----------------------------------------------------------------------------
+# These point at files that the workflow does NOT produce itself: reference
+# genomes (for SNP calling) and pangenome outputs (for gene matrices).
+#
+# Leave a field empty (`""`) if you only intend to consume the matching
+# representation from an existing file under `representations/<species>/...`.
+# In that case the matching rule will skip when its canonical output is on
+# disk, and fail with a clear "missing upstream input" error if you ever try
+# to rebuild.
+species_inputs:
+
+  Escherichia_coli: { reference: "", pangenome_rtab: "", pangenome_clusters: "" }
+  Klebsiella_pneumoniae: { reference: "", pangenome_rtab: "", pangenome_clusters: "" }
+  Mycobacterium_tuberculosis: { reference: "", pangenome_rtab: "", pangenome_clusters: "" }
+  Neisseria_gonorrhoeae: { reference: "", pangenome_rtab: "", pangenome_clusters: "" }
+  Salmonella_enterica: { reference: "", pangenome_rtab: "", pangenome_clusters: "" }
+  Staphylococcus_aureus: { reference: "", pangenome_rtab: "", pangenome_clusters: "" }
+  Streptococcus_pneumoniae: { reference: "", pangenome_rtab: "", pangenome_clusters: "" }
+
+# -----------------------------------------------------------------------------
+# External containers
+# -----------------------------------------------------------------------------
+# Path to the Kover Singularity image, baked into each generated YAML's
+# `models.kover.params.sif_path`. Leave empty to default to
+#   <data_root>/sif-images/kover.sif
+# which is where `scripts/utils/prepare_transfer_payload.sh` ships it. Set an
+# absolute path here to point elsewhere (e.g. ~/sif-images/kover.sif on a
+# cluster where you keep containers in $HOME).
+kover_sif: ""
+
+# -----------------------------------------------------------------------------
+# Cluster scratch (optional)
+# -----------------------------------------------------------------------------
+# If set, large per-job temporary work happens here. Leave empty to use the
+# system default ($TMPDIR / job-local scratch).
+cluster_scratch: ""

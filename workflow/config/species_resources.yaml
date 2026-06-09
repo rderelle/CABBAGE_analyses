@@ -1,0 +1,148 @@
+# =============================================================================
+# Per-species resource hints
+# =============================================================================
+#
+# Two blocks:
+#
+#   default:    used by "light" rules (cohorts, generate_configs, figures,
+#               gene_pa/cn matrices, fastlin clustering). Same for every
+#               species.
+#
+#   species:    used by the *species-dominated* rules where the working set
+#               scales with the cohort — `snps_rep`, `unitigs_rep`, and
+#               `benchmark_one`. CPUs stay at the default; memory and
+#               runtime climb with cohort size.
+#
+# CPUs are 64 across the board. The user-cited PBS line
+#   #PBS -l select=1:ncpus=64:mem=375gb:cpu_type=icelake
+# is the baseline; SLURM jobs use --cpus-per-task=64 the same way.
+#
+# Cluster-specific partition picks
+# --------------------------------
+# Inspect what your site actually has:
+#
+#   sinfo -o "%P %m %c %D"           # partition  mem(MB)  cpus  nodes
+#
+# The values below match the cluster the workflow was developed on:
+#
+#     PARTITION  MEM(MB)  CPUS  NODES
+#     genoa       386166   128    2     <-- only partition with >256 GB RAM
+#     milan       257118   256   12
+#     spr         257129   128    2
+#     instinct    257224    64    2
+#     ampere      256000    64    2
+#     hopper      256000    64    1
+#     berg        192371   256    2
+#     sprhbm      120000   128    2
+#
+# All heavy jobs go to `genoa` — it's the only partition with enough RAM
+# for unitig-fitting on the bigger species. The old SLURM scripts in
+# `scripts/benchmark/slurm/run_species_drug.sh` used the same
+# `--partition=genoa --mem=375G`. If your site has a fatter partition, edit
+# the `slurm_partition` fields and bump `mem_mb` accordingly; 375 GB is
+# just the practical cap of `genoa` after OS overhead.
+#
+# Field reference:
+#
+#   cpus              int   --cpus-per-task / ncpus
+#   mem_mb            int   --mem in megabytes
+#   runtime           int   --time in minutes
+#   slurm_partition   str   SLURM --partition (must exist on the cluster!)
+#   pbs_cpu_type      str   PBS `cpu_type=` inside `-l select=`
+#   pbs_queue         str   PBS -q (empty = cluster default)
+# -----------------------------------------------------------------------------
+
+default:
+  cpus: 64
+  mem_mb: 32000          # 32 GiB — comfortable for cohorts/figures/etc.
+  runtime: 240           # 4 h
+  slurm_partition: "genoa"
+  pbs_cpu_type: "icelake"
+  pbs_queue: ""
+
+# -----------------------------------------------------------------------------
+# Per-species overrides (used by `unitigs_rep`, `snps_rep`, `benchmark_one`).
+#
+# Memory tiers reflect the rough cohort size for each species (see
+# `master_file_v4.tsv.gz`). When in doubt, watch the `RAM peak` lines in
+# the rule's `workflow/logs/benchmark/<sp>/<drug>.log` and adjust.
+# -----------------------------------------------------------------------------
+species:
+
+  Neisseria_gonorrhoeae:
+    cpus: 64
+    mem_mb: 384000        
+    runtime: 720        # 12 h
+    slurm_partition: "genoa"
+    pbs_cpu_type: "icelake"
+    pbs_queue: ""
+
+  Staphylococcus_aureus:
+    cpus: 64
+    mem_mb: 384000       # ~384 GiB
+    runtime: 720
+    slurm_partition: "genoa"
+    pbs_cpu_type: "icelake"
+    pbs_queue: ""
+
+  Streptococcus_pneumoniae:
+    cpus: 64
+    mem_mb: 455680       # ~450 GiB
+    runtime: 720        # 12 h
+    slurm_partition: "genoa"
+    pbs_cpu_type: "icelake"
+    pbs_queue: ""
+
+  Klebsiella_pneumoniae:
+    cpus: 64
+    mem_mb: 455680       # ~450 GiB
+    runtime: 720
+    slurm_partition: "genoa"
+    pbs_cpu_type: "icelake"
+    pbs_queue: ""
+
+  Salmonella_enterica:
+    cpus: 64
+    mem_mb: 942080       # ~920 GiB
+    runtime: 1440       
+    slurm_partition: "genoa"
+    pbs_cpu_type: "icelake"
+    pbs_queue: ""
+
+  Mycobacterium_tuberculosis:
+    cpus: 64
+    mem_mb: 942080    
+    runtime: 1440       
+    slurm_partition: "genoa"
+    pbs_cpu_type: "icelake"
+    pbs_queue: ""
+
+  Escherichia_coli:
+    cpus: 64
+    mem_mb: 942080      
+    runtime: 1440
+    slurm_partition: "genoa"
+    pbs_cpu_type: "icelake"
+    pbs_queue: ""
+
+# -----------------------------------------------------------------------------
+# Per-species random seeds (FYI / documentation only)
+# -----------------------------------------------------------------------------
+# These values mirror the `SPECIES_SEEDS` table in
+# `scripts/benchmark/slurm/generate_configs.py`. They are what actually ends
+# up in each generated YAML's `experiment.random_seed` field — the preset's
+# `seed:` is only used as a fallback for species absent from that dict.
+#
+# This block is NOT read by the workflow; it's here so collaborators can see
+# the canonical seed alongside the other per-species metadata. To change a
+# seed, edit `SPECIES_SEEDS` in `generate_configs.py` (and either delete the
+# affected YAMLs + `snakemake generate_configs` to regenerate, or remember
+# that already-generated YAMLs still pin the old seed).
+random_seeds:
+  Escherichia_coli:           87
+  Klebsiella_pneumoniae:      1001
+  Mycobacterium_tuberculosis: 33
+  Neisseria_gonorrhoeae:      300
+  Salmonella_enterica:        112
+  Staphylococcus_aureus:      278
+  Streptococcus_pneumoniae:   78
