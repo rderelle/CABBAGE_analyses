@@ -156,6 +156,15 @@ rule benchmark_one:
             "$(date -Iseconds)" "{params.preset_name}" "$(hostname -s)" \
             "${{SLURM_JOB_ID:-${{PBS_JOBID:-local}}}}" >> {log}
 
+        # Dense float32 pre-cast budget for runner.py (code default is 200 GiB).
+        # Raised so the large unitig training folds for MTB (~546 GiB) and
+        # Salmonella (~463 GiB) attempt the DENSE path, which sidesteps the
+        # int32-CSR non-zero limit (2**31) that blocks the sparse fallback.
+        # Deliberately kept BELOW E. coli's ~730-820 GiB folds so those still
+        # skip cleanly instead of OOM-killing the job on the ~920 GiB nodes.
+        # Only raise toward 900 GiB if running on >1 TB fat-memory nodes.
+        export AMR_BENCHMARK_MAX_PRECAST_BYTES=$((640 * 1024 * 1024 * 1024))
+
         python {input.run_experiment} \
             --config {params.yaml} \
             --results-dir {params.results_dir} \
@@ -163,13 +172,12 @@ rule benchmark_one:
             --log-level INFO \
             >> {log} 2>&1
         python {input.sentinels_py} \
-            --master-log {params.master_log} \
+            --config {params.yaml} \
+            --results-dir {params.results_dir} \
             --sentinel {output.sentinel} \
             --preset-name {params.preset_name} \
             --species {wildcards.species} \
             --drug {wildcards.drug} \
-            --reps {params.reps_str} \
-            --models {params.models_str} \
             >> {log} 2>&1
         printf '=== SESSION END   %s ===\n' "$(date -Iseconds)" >> {log}
         """

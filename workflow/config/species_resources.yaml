@@ -87,18 +87,18 @@ species:
 
   Streptococcus_pneumoniae:
     cpus: 64
-    mem_mb: 455680       # ~450 GiB
-    runtime: 720        # 12 h
+    mem_mb: 942080       # ~450 GiB
+    runtime: 1440        # 12 h
     slurm_partition: "genoa"
-    pbs_cpu_type: "icelake"
+    pbs_cpu_type: "rome"
     pbs_queue: ""
 
   Klebsiella_pneumoniae:
     cpus: 64
-    mem_mb: 455680       # ~450 GiB
-    runtime: 720
+    mem_mb: 942080       # ~450 GiB
+    runtime: 1440
     slurm_partition: "genoa"
-    pbs_cpu_type: "icelake"
+    pbs_cpu_type: "rome"
     pbs_queue: ""
 
   Salmonella_enterica:
@@ -106,7 +106,7 @@ species:
     mem_mb: 942080       # ~920 GiB
     runtime: 1440       
     slurm_partition: "genoa"
-    pbs_cpu_type: "icelake"
+    pbs_cpu_type: "rome"
     pbs_queue: ""
 
   Mycobacterium_tuberculosis:
@@ -114,7 +114,7 @@ species:
     mem_mb: 942080    
     runtime: 1440       
     slurm_partition: "genoa"
-    pbs_cpu_type: "icelake"
+    pbs_cpu_type: "rome"
     pbs_queue: ""
 
   Escherichia_coli:
@@ -122,7 +122,7 @@ species:
     mem_mb: 942080      
     runtime: 1440
     slurm_partition: "genoa"
-    pbs_cpu_type: "icelake"
+    pbs_cpu_type: "rome"
     pbs_queue: ""
 
 # -----------------------------------------------------------------------------

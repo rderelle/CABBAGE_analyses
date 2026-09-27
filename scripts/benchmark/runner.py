@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import os
 import pathlib
 import time
 from typing import Optional, Set
@@ -126,19 +127,108 @@ _FLOAT_PREFERRING_MODELS = frozenset({
 })
 
 
-def _maybe_precast_to_float32(X, model_name: str):
-    """Return X cast to float32 if it's a dense int8 ndarray feeding a numerical model.
+#: Boosting libraries that accept scipy sparse with *either* int32 or int64
+#: indices.  For these we can always fall back to a CSR float32 when a dense
+#: float32 cast would be too large.
+_SPARSE_ANY_INDEX_MODELS = frozenset({
+    "lightgbm", "xgboost", "hist_gradient_boosting",
+})
 
-    No-op for sparse, already-float, or non-numerical models.  When a
-    cast is performed the result is a *new* contiguous ndarray; the
-    caller is responsible for releasing the original ``X`` reference if
-    it wants to recover the int8 memory.
+#: Upper bound on the dense float32 buffer we are willing to allocate for a
+#: single train/test slice.  Above this we keep the data sparse (when the
+#: model supports it) rather than materialising a huge contiguous ndarray.
+#: Override via ``AMR_BENCHMARK_MAX_PRECAST_BYTES`` (bytes).  Default 200 GiB.
+_MAX_PRECAST_BYTES = int(
+    os.environ.get("AMR_BENCHMARK_MAX_PRECAST_BYTES", str(200 * 1024 ** 3))
+)
+
+_INT32_MAX = np.iinfo(np.int32).max
+
+
+def _matrix_nbytes(X) -> int:
+    """In-memory byte footprint of a dense ndarray *or* a scipy sparse matrix.
+
+    ``numpy.ndarray`` exposes ``.nbytes`` directly, but scipy sparse matrices
+    do not — their storage is spread across the ``data``/``indices``/``indptr``
+    (CSR/CSC) or ``data``/``row``/``col`` (COO) arrays.  Summing those gives a
+    comparable figure without densifying.  Returns 0 for objects that expose
+    no recognisable buffer (so callers can log defensively).
+    """
+    if sparse.issparse(X):
+        total = 0
+        for attr in ("data", "indices", "indptr", "row", "col"):
+            buf = getattr(X, attr, None)
+            if buf is not None:
+                total += buf.nbytes
+        return total
+    return int(getattr(X, "nbytes", 0))
+
+
+def _maybe_precast_to_float32(X, model_name: str):
+    """Return ``X`` in a float32 form suitable for a numerical model.
+
+    No-op for non-numerical models (kover, resfinder, amrrules).  For
+    numerical models the behaviour depends on the layout and size:
+
+    * **Already sparse** — returned as float32 CSR/CSC (values cast only,
+      no densification).  Every numerical wrapper here accepts sparse.
+    * **Dense int8 that fits the budget** — cast to a contiguous dense
+      float32 ndarray (the historical fast path).
+    * **Dense int8 that would blow the budget** — the ~10M-feature unitig
+      matrices produce a float32 dense copy of several hundred GiB, which
+      OOM-crashes mid-fit and wastes the whole node.  Instead we convert to
+      a CSR float32 when the model can consume it:
+        - boosting libs (LightGBM/XGBoost/HGB) accept int64 indices, so they
+          always get sparse;
+        - sklearn tree/linear models (RF/SGD/LR/...) reject int64-indexed
+          CSR, so they only get sparse when the matrix is int32-safe
+          (``n_features`` and ``nnz`` both < 2**31).
+      If neither dense nor sparse is viable (e.g. RF on the widest unitig
+      matrices where ``nnz`` exceeds the int32 limit), a ``MemoryError`` is
+      raised *before* any large allocation.  The per-fold handler in
+      :func:`run_experiment` catches it, skips the combo cleanly, and
+      ``--resume`` leaves it for a future feature-reduced run — far better
+      than a 20-minute fit that dies on the final allocation.
     """
     if model_name not in _FLOAT_PREFERRING_MODELS:
         return X
+    if sparse.issparse(X):
+        return X.astype(np.float32) if X.dtype != np.float32 else X
     if not isinstance(X, np.ndarray) or X.dtype != np.int8:
         return X
-    return X.astype(np.float32, copy=True)
+
+    projected_bytes = X.shape[0] * X.shape[1] * 4  # dense float32 footprint
+    if projected_bytes <= _MAX_PRECAST_BYTES:
+        return X.astype(np.float32, copy=True)
+
+    # Dense float32 would exceed the budget — try a sparse fallback.
+    nnz = int(np.count_nonzero(X))
+    int32_safe = X.shape[1] < _INT32_MAX and nnz < _INT32_MAX
+    can_sparse = model_name in _SPARSE_ANY_INDEX_MODELS or int32_safe
+    if can_sparse:
+        Xs = sparse.csr_matrix(X, dtype=np.float32)
+        if int32_safe:
+            if Xs.indices.dtype != np.int32:
+                Xs.indices = Xs.indices.astype(np.int32, copy=False)
+            if Xs.indptr.dtype != np.int32:
+                Xs.indptr = Xs.indptr.astype(np.int32, copy=False)
+        log.warning(
+            "      Dense float32 for %s would need %.0f GiB (> budget %.0f GiB); "
+            "using CSR float32 instead (%d features, nnz=%d, %s indices).",
+            model_name, projected_bytes / 1024 ** 3,
+            _MAX_PRECAST_BYTES / 1024 ** 3, X.shape[1], nnz,
+            Xs.indices.dtype,
+        )
+        return Xs
+
+    raise MemoryError(
+        f"{model_name}: dense float32 cast needs "
+        f"{projected_bytes / 1024 ** 3:.0f} GiB (> budget "
+        f"{_MAX_PRECAST_BYTES / 1024 ** 3:.0f} GiB) and the matrix is too wide "
+        f"for int32 CSR ({X.shape[1]} features, nnz={nnz} >= 2**31), which "
+        f"sklearn {model_name} requires. Reduce unitig features (frequency "
+        f"filter) or raise AMR_BENCHMARK_MAX_PRECAST_BYTES."
+    )
 
 
 def _apply_resampling(X, y, method: Optional[str], seed: int):
@@ -376,7 +466,7 @@ def _run_representation(
                             "      Pre-cast int8 → float32 for %s "
                             "(X_train %s, frees ~%.1f GiB)",
                             model_cfg.name, X_train.shape,
-                            X_train.nbytes / 1024 ** 3,
+                            _matrix_nbytes(X_train) / 1024 ** 3,
                         )
                         del X_train, X_test
                         X_train, X_test = X_train_cast, X_test_cast
@@ -391,12 +481,37 @@ def _run_representation(
 
                     _log_mem(f"fold {fold_idx} {model_cfg.name} pre-fit")
 
-                    t0 = time.time()
-                    model.fit(
-                        X_train_r, y_train_r,
+                    fit_kwargs = dict(
                         feature_names=fold_features,
                         random_seed=cfg.random_seed + fold_idx,
                     )
+                    # Kover's dataset-create step scales with n_features and
+                    # dominates walltime on wide unitig matrices.  Hand the
+                    # wrapper the full matrix + this fold's indices so it can
+                    # build the Kover dataset once per (species, drug, rep) and
+                    # only split+learn per fold.  Safe only when the columns
+                    # this fold trains on are the *full* feature set (no
+                    # per-fold variance filtering) and the rows are the plain
+                    # split (no resampling); otherwise fall back to the
+                    # legacy per-fold build inside the wrapper.
+                    if (
+                        model_cfg.name == "kover"
+                        and variance_threshold == 0
+                        and cfg.resampling is None
+                    ):
+                        fit_kwargs.update(
+                            kover_full_X=X,
+                            kover_full_y=y,
+                            kover_train_idx=train_idx,
+                            kover_test_idx=test_idx,
+                            kover_cache_key=(
+                                f"{cfg.species}__{cfg.antibiotic}__{rep.name}"
+                                f"__{X.shape[0]}x{X.shape[1]}"
+                            ),
+                        )
+
+                    t0 = time.time()
+                    model.fit(X_train_r, y_train_r, **fit_kwargs)
                     train_time = time.time() - t0
 
                     _log_mem(f"fold {fold_idx} {model_cfg.name} post-fit")
