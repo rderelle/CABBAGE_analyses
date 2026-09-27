@@ -44,6 +44,7 @@ sys.path.insert(0, str(HERE))
 from sentinels import (  # noqa: E402
     canon_rep,
     expected_tuples,
+    incomplete_cells_on_disk,
     index_master_log,
     missing_tuples,
     write_sentinel,
@@ -226,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
 
     data_root = pathlib.Path(main_cfg["data_root"]).resolve()
     results_dir = (data_root / preset["results_dir"]).resolve()
+    configs_dir = (data_root / preset["configs_dir"]).resolve()
     sentinel_root = results_dir / ".snakemake" / "sentinels"
     master_log = results_dir / "master_log.tsv"
     cohort_index = data_root / "cohorts" / "index.tsv"
@@ -264,6 +266,47 @@ def main(argv: list[str] | None = None) -> int:
         if species not in species_cfg:
             skipped_inactive += 1
             continue
+        sentinel = sentinel_root / species / f"{drug}.done"
+
+        # ── Preferred: fold/CV-granular disk check via the pair's config ──
+        # This is the same check the workflow's `sentinels.py` now enforces,
+        # so `claim` can never write a sentinel the workflow would consider
+        # incomplete (the "over-claim" bug). Falls back to the legacy coarse
+        # check only for --source master-log or if the config YAML is absent.
+        config_path = configs_dir / species / f"{species}_{drug}.yaml"
+        if args.source == "disk" and config_path.is_file():
+            _, _, n_folds, incomplete, cells = incomplete_cells_on_disk(
+                results_dir, config_path,
+            )
+            total = len(cells)
+            if not incomplete:
+                if not args.dry_run:
+                    cell_set = set(cells)
+                    write_sentinel(
+                        sentinel,
+                        preset_name=preset_name,
+                        species=species,
+                        drug=drug,
+                        expected=cell_set,
+                        observed=cell_set,
+                        source="claim",
+                    )
+                print(f"  CLAIM  {species:32s} {drug:32s}  "
+                      f"({total} cells x {n_folds} folds)")
+                claimed += 1
+            elif len(incomplete) < total:
+                partial += 1
+                print(f"  partial {species:31s} {drug:32s}  "
+                      f"({total - len(incomplete)}/{total} cells)")
+                if args.show_missing:
+                    for rep, model, cv, got in sorted(incomplete):
+                        print(f"            missing: {rep:12s} {model:16s} "
+                              f"{cv:13s} {got}/{n_folds} folds")
+            else:
+                nothing += 1
+            continue
+
+        # ── Legacy: coarse (rep, model) check (master-log source, or no config) ──
         reps = preset_reps_for_species(preset, species, manifest)
         models = preset_models_for_species(preset, species)
         if not reps or not models:
@@ -275,7 +318,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             observed = log_index.get((species, drug), set())
         missing = missing_tuples(expected, observed)
-        sentinel = sentinel_root / species / f"{drug}.done"
 
         if not missing:
             if not args.dry_run:

@@ -38,3 +38,6 @@ scripts/benchmark/testdata/
 representations/Staphylococcus_aureus/
 
 clustering/Staphylococcus_aureus/
+
+#Test Dask Pilot
+experiments/dask_pilot/

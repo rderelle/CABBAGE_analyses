@@ -465,6 +465,7 @@ def generate(
     models: List[dict] | None = None,
     n_folds: int = 5,
     seed: int = 700,
+    seed_offset: int = 0,
     include_externals: List[str] | None = None,
     resfinder_cache_root: str = "",
     amrrules_cache_root: str = "",
@@ -726,7 +727,7 @@ def generate(
                     "name": f"{species_dir}_{drug_safe}",
                     "species": species_dir,
                     "antibiotic": drug_safe,
-                    "random_seed": SPECIES_SEEDS.get(species_dir, seed),
+                    "random_seed": SPECIES_SEEDS.get(species_dir, seed) + seed_offset,
                 },
                 "data": {
                     "representations": reps,
@@ -780,6 +781,12 @@ def main():
     parser.add_argument("--out", default="configs")
     parser.add_argument("--n-folds", type=int, default=5)
     parser.add_argument("--seed", type=int, default=300)
+    parser.add_argument(
+        "--seed-offset", type=int, default=0,
+        help="Added to every per-config random_seed (incl. SPECIES_SEEDS). Use a "
+        "non-zero value to make a derived run (e.g. a subsampled preset) use "
+        "different CV/model seeds than the full run.",
+    )
     parser.add_argument(
         "--include-externals", nargs="*", default=None,
         help="External models to include (choices: kover, resfinder, amrrules). "
@@ -923,6 +930,7 @@ def main():
         out_dir=pathlib.Path(args.out),
         n_folds=args.n_folds,
         seed=args.seed,
+        seed_offset=args.seed_offset,
         include_externals=args.include_externals,
         resfinder_cache_root=args.resfinder_cache_root,
         amrrules_cache_root=args.amrrules_cache_root,
