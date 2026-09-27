@@ -40,6 +40,7 @@ import gzip
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -52,6 +53,37 @@ from .base import BaseModel
 from .registry import register
 
 log = logging.getLogger(__name__)
+
+
+def _normalize_ab(name: str) -> str:
+    """Collapse an antibiotic name to a separator-insensitive lookup key.
+
+    The benchmark cohort files name antibiotics with underscores
+    (``amoxicillin_clavulanic_acid``, ``nalidixic_acid``), whereas the
+    ResFinder pre-run cache uses ResFinder's own spelling with ``+`` and
+    spaces (``amoxicillin+clavulanic acid``, ``nalidixic acid``).  A plain
+    string compare therefore misses every combination / multi-word drug and
+    silently returns an all-susceptible placeholder.  Stripping every
+    non-alphanumeric character and lower-casing makes the two spellings
+    match without a hand-maintained alias table.
+    """
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+# Cohort drugs ResFinder never emits as phenotype column names, but for which
+# it reports the same biology under another antimicrobial (confirmed for
+# S. aureus: methicillin/oxacillin absent; MRSA via cefoxitin + mecA).
+# Keys/values are normalized via _normalize_ab.
+_RESFINDER_DRUG_ALIASES: dict[str, str] = {
+    "methicillin": "cefoxitin",
+    "oxacillin": "cefoxitin",
+}
+
+
+def _resolve_ab(name: str) -> str:
+    """Normalized antibiotic key, with MRSA surrogate aliases applied."""
+    key = _normalize_ab(name)
+    return _RESFINDER_DRUG_ALIASES.get(key, key)
 
 
 def _decompress_if_gzipped(assembly: str, tmpdir: str) -> str:
@@ -141,12 +173,12 @@ class ResFinderModel(BaseModel):
             log.warning("Cache dir set but %s not found", summary)
             return
 
-        target = self._antibiotic.lower().strip()
+        target = _resolve_ab(self._antibiotic)
         count = 0
         with open(summary) as fh:
             reader = csv.DictReader(fh, delimiter="\t")
             for row in reader:
-                atb = row.get("antibiotic", "").lower().strip()
+                atb = _normalize_ab(row.get("antibiotic", ""))
                 if target and atb != target:
                     continue
                 phenotype = row.get("phenotype", "").strip()
@@ -246,18 +278,26 @@ class ResFinderModel(BaseModel):
 
     def _check_resistance(self, out_dir: Path) -> bool:
         """Check ResFinder output for resistance to target antibiotic."""
+        target = _resolve_ab(self._antibiotic) if self._antibiotic else ""
+
         json_files = list(out_dir.glob("*.json"))
         if json_files:
             phenotypes = _parse_json_phenotypes(json_files[0])
-            if self._antibiotic:
-                return phenotypes.get(self._antibiotic.lower(), False)
+            if target:
+                for name, val in phenotypes.items():
+                    if _normalize_ab(name) == target:
+                        return bool(val)
+                return False
             return any(phenotypes.values())
 
         pheno_file = out_dir / "pheno_table.txt"
         if pheno_file.exists():
             phenotypes = _parse_pheno_table(pheno_file)
-            if self._antibiotic:
-                return phenotypes.get(self._antibiotic.lower(), "") == "Resistant"
+            if target:
+                for name, val in phenotypes.items():
+                    if _normalize_ab(name) == target:
+                        return val == "Resistant"
+                return False
             return any(v == "Resistant" for v in phenotypes.values())
 
         return False

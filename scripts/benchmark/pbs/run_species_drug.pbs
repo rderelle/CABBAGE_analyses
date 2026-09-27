@@ -17,7 +17,7 @@
 # Optional env vars (with defaults):
 #   SCRIPT_DIR      defaults to "${HOME}/CABBAGE_analyses/scripts/benchmark"
 #   CONDA_HOOK      defaults to "${HOME}/miniforge3/bin/conda"
-#   CONDA_ENV       defaults to "amr_benchmark"
+#   CONDA_ENV       defaults to shared project prefix (see envs/README.md)
 #   EXTRA_ARGS      forwarded verbatim to run_experiment.py (e.g. "--resume")
 #
 # Resource requests (override at submit time with `qsub -l ...`):
@@ -53,7 +53,7 @@ fi
 
 # ── Conda setup ──────────────────────────────────────────────────────
 CONDA_HOOK="${CONDA_HOOK:-${HOME}/miniforge3/bin/conda}"
-CONDA_ENV="${CONDA_ENV:-amr_benchmark}"
+CONDA_ENV="${CONDA_ENV:-/rds/general/project/cabbagedata/live/cabbage_payload/envs/amr_benchmark}"
 
 if [ -x "${CONDA_HOOK}" ]; then
     eval "$(${CONDA_HOOK} shell.bash hook)"

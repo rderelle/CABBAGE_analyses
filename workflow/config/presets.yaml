@@ -69,6 +69,49 @@ presets:
     results_dir: "benchmark_results"
 
   # ---------------------------------------------------------------------------
+  # subsampled_mm_v1: memory-matched, lineage-stratified subsample of the three
+  # big cohorts (E. coli, Salmonella, MTB) so the unitig x sklearn cells become
+  # tractable (dense fold fits ~920 GiB instead of overflowing the int32 CSR).
+  #
+  # Same model grid and reps as `default` (all reps, so SNP/gene results here
+  # can be compared against the full-size run as a control). Scoped to the three
+  # species via `exclude_species`; the cohorts themselves come from a pre-built
+  # subsampled dir passed at launch:
+  #
+  #   python scripts/benchmark/subsample_cohorts.py --data-root <root> --write
+  #   snakemake all --profile profiles/pbs \
+  #       --config preset=subsampled_mm_v1 cohorts_subdir=cohorts_subsampled
+  #
+  # Isolated configs_dir/results_dir keep sentinels, master_log and figures
+  # completely separate from the full run.
+  # ---------------------------------------------------------------------------
+  subsampled_mm_v1:
+    core: rf
+    lr: fast
+    gb: fast
+    externals: [kover, resfinder, amrrules]
+    include_representations: null       # all reps
+    exclude_models: []
+    exclude_reps_per_species:
+      Mycobacterium_tuberculosis: [gene_pa, gene_cn]
+      Salmonella_enterica:        [gene_pa, gene_cn]
+    amrrules_species: null
+    # Restrict to the three big cohorts; the other four already ran full-size.
+    exclude_species:
+      - Klebsiella_pneumoniae
+      - Neisseria_gonorrhoeae
+      - Staphylococcus_aureus
+      - Streptococcus_pneumoniae
+    n_folds: 5
+    seed: 300
+    # Distinct CV/model seeds from the full run: SPECIES_SEEDS (E.coli 87,
+    # Salmonella 112, MTB 33) + 1000 -> 1087 / 1112 / 1033. Keeps this
+    # experiment's randomisation independent of benchmark_results/.
+    seed_offset: 1000
+    configs_dir: "benchmark_configs_sub"
+    results_dir: "benchmark_results_sub"
+
+  # ---------------------------------------------------------------------------
   # unitigs_rf: cheap exploratory run — unitigs only, random forest only.
   # Useful when iterating on a single representation on limited resources.
   # ---------------------------------------------------------------------------

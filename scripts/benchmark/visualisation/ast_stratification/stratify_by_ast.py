@@ -456,11 +456,15 @@ def plot_accuracy_by_ast(
                             f"{cv_label(cv)}: p={p:.2g}{star} V={v:.2f}"
                         )
             if sig_strs:
-                ax.text(0.99, 0.98, "\n".join(sig_strs),
+                # Sit the significance box in the headroom ABOVE the bars
+                # (bars top out at accuracy = 1.0; the y-axis now extends to
+                # 1.30) so the annotation never overlaps a bar. Anchored just
+                # below the top of the axes and left-aligned for readability.
+                ax.text(0.02, 0.995, "\n".join(sig_strs),
                         transform=ax.transAxes,
-                        ha="right", va="top",
+                        ha="left", va="top",
                         fontsize=6.5, color="0.25",
-                        bbox=dict(facecolor="white", alpha=0.85,
+                        bbox=dict(facecolor="white", alpha=0.9,
                                    edgecolor="0.85", boxstyle="round,pad=0.2"))
 
             ax.set_xticks(range(len(ast_methods)))
@@ -470,7 +474,11 @@ def plot_accuracy_by_ast(
             else:
                 ax.set_xticklabels([""] * len(ast_methods))
             ax.set_xlim(-0.5, len(ast_methods) - 0.5)
-            ax.set_ylim(0, 1.02)
+            # Extra headroom (bars only reach 1.0) so the significance box has
+            # a dedicated band and does not collide with the bars.
+            ax.set_ylim(0, 1.30)
+            ax.set_yticks([0.0, 0.25, 0.5, 0.75, 1.0])
+            ax.axhline(1.0, color="0.8", lw=0.6, ls=":", zorder=1)
             ax.tick_params(axis="y", labelsize=8)
             ax.grid(axis="y", alpha=0.18, linestyle="--", zorder=0)
 
@@ -493,15 +501,17 @@ def plot_accuracy_by_ast(
     fig.legend(handles=cv_handles, loc="upper center",
                ncol=len(cv_handles),
                title="Cross-validation strategy",
-               bbox_to_anchor=(0.5, 1.005))
+               bbox_to_anchor=(0.5, 0.965))
 
     rep_suffix = f" — {representation}" if representation else ""
     fig.suptitle(
         f"Accuracy by AST method — {_species_label(species)}{rep_suffix}"
         "    |    bars = 95 % Wilson CI, stars = BH-adjusted χ² p-value",
-        fontsize=11, y=1.025,
+        fontsize=11, y=0.998,
     )
-    fig.tight_layout(rect=(0, 0, 1, 0.99))
+    # Reserve the top ~9 % of the canvas for the suptitle + CV legend so they
+    # never overlap the top row of panel titles.
+    fig.tight_layout(rect=(0, 0, 1, 0.91))
     out_dir.mkdir(parents=True, exist_ok=True)
     rep_tag = f"_{representation}" if representation else ""
     fname = f"ast_accuracy_{species}{rep_tag}.png"
