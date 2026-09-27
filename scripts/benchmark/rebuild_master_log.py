@@ -147,7 +147,17 @@ def _rebuild_fold_rows(
             except (ValueError, KeyError):
                 pass
 
-        metrics = compute_metrics(y_true, y_pred, y_prob)
+        # Recompute the FULL metric set from disk. `compute_metrics`'s default
+        # list omits `f1_macro` (the primary metric for cross-method
+        # comparison), so we must request it explicitly here — otherwise every
+        # rebuilt row gets f1_macro = nan regardless of what's in predictions.
+        metrics = compute_metrics(
+            y_true, y_pred, y_prob,
+            requested=[
+                "accuracy", "precision", "recall", "f1", "f1_macro",
+                "auroc", "auprc", "mcc", "specificity",
+            ],
+        )
 
         row = {
             "run_id": run_id,
