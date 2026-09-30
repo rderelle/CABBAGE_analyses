@@ -65,6 +65,7 @@ from .models.registry import get_model
 from .models import sklearn_models as _  # noqa: F401
 from .models import resfinder_wrapper as __  # noqa: F401
 from .models import kover_wrapper as ___  # noqa: F401
+from .models import kover_cv_wrapper as _____  # noqa: F401  (registers "kover_cv")
 from .models import amrrules_wrapper as ____  # noqa: F401
 
 log = logging.getLogger(__name__)
@@ -495,7 +496,7 @@ def _run_representation(
                     # split (no resampling); otherwise fall back to the
                     # legacy per-fold build inside the wrapper.
                     if (
-                        model_cfg.name == "kover"
+                        model_cfg.name in ("kover", "kover_cv")
                         and variance_threshold == 0
                         and cfg.resampling is None
                     ):
@@ -508,6 +509,14 @@ def _run_representation(
                                 f"{cfg.species}__{cfg.antibiotic}__{rep.name}"
                                 f"__{X.shape[0]}x{X.shape[1]}"
                             ),
+                            # kover_cv only: inner folds are built from the
+                            # outer training set and, for lineage-aware outer
+                            # CV, grouped by the same clusters (kover ignores).
+                            kover_train_groups=(
+                                None if clusters is None
+                                else np.asarray(clusters)[train_idx]
+                            ),
+                            kover_cv_strategy=cv_strat,
                         )
 
                     t0 = time.time()
