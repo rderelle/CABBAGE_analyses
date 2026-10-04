@@ -14,7 +14,7 @@ Usage (on the server):
         --release /path/to/amr_benchmark_results_v2 \
         --out configs_kover_cv_gene \
         --representations gene_pa gene_cn \
-        [--inner-folds 3] [--max-rules 10] [--p "0.1 1.0 10.0"] [--n-cpu 1] [--sif PATH]
+        [--inner-folds 3] [--max-rules 10] [--p "0.1 1.0 10.0"] [--n-cpu 1] [--inner-workers 1] [--sif PATH]
 
 Then run each YAML with the usual per-(species, drug) job script, pointing the
 results directory at a NEW location (do not write into the release).
@@ -39,6 +39,8 @@ def main() -> None:
     ap.add_argument("--p", default="0.1 1.0 10.0")
     ap.add_argument("--selection-metric", default="risk", choices=["risk", "balanced_risk"])
     ap.add_argument("--n-cpu", type=int, default=1)
+    ap.add_argument("--inner-workers", type=int, default=1,
+                    help="Inner Kover fits run concurrently (results identical; trades memory for wall time)")
     ap.add_argument("--sif", default=None, help="Override the Singularity image (default: the one in the snapshot)")
     ap.add_argument("--species", nargs="*", default=None, help="Restrict to these species (directory names)")
     args = ap.parse_args()
@@ -81,6 +83,7 @@ def main() -> None:
             "selection_metric": args.selection_metric,
             "scm_model_type": kp.get("scm_model_type", "conjunction disjunction"),
             "n_cpu": args.n_cpu,
+            "inner_workers": args.inner_workers,
         }
         for k in ("timeout_create", "timeout_split", "timeout_learn", "docker_image"):
             if k in kp:

@@ -34,6 +34,9 @@ Extra params (YAML models.params) on top of KoverModel's:
   inner_folds        : number of inner folds (default 3)
   selection_metric   : "risk" (Kover's criterion, default) or "balanced_risk"
   max_rules          : upper limit of the greedy path (default 10)
+  inner_workers      : inner Kover fits run concurrently (default 1 = sequential). The fits are independent
+                       single-setting `kover learn` calls on splits created beforehand, so results are
+                       identical for any value; only wall time and peak memory change.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 from typing import List, Optional
@@ -60,6 +64,7 @@ class KoverNestedCVModel(KoverModel):
     def __init__(self, params=None):
         super().__init__(params)
         self._inner_folds = int(self.params.get("inner_folds", 3))
+        self._inner_workers = max(1, int(self.params.get("inner_workers", 1)))
         self._selection_metric = self.params.get("selection_metric", "risk")
         self._hp_trace: Optional[dict] = None
         self._constant_prediction: Optional[int] = None  # 0-rule model
@@ -201,17 +206,28 @@ class KoverNestedCVModel(KoverModel):
         inner, inner_kind, note = self._inner_splitter(y_tr, g_tr, strategy)
 
         scores = {(t, p): np.zeros((len(inner), R + 1)) for t, p in product(types, ps)}
+        # splits write to the shared dataset, so they are created first and sequentially
+        splits = []
         for j, (itr, iva) in enumerate(inner):
             gtr, gva = train_idx[itr], train_idx[iva]
-            split_id = self._split(cache, gtr, gva, f"inner{j}")
-            Xv = full_X[gva]
-            yv = full_y[gva]
-            for t, p in product(types, ps):
-                mtype, rules, _ = self._learn(cache, split_id, t, p, R, f"i{j}_{t}_{p}")
-                for k in range(R + 1):
-                    kk = min(k, len(rules))  # Kover repeats the last model if the path stopped early
-                    scores[(t, p)][j, k] = self._score(yv, self._prefix_predictions(Xv, mtype, rules, kk),
-                                                       self._selection_metric)
+            splits.append((self._split(cache, gtr, gva, f"inner{j}"), gva))
+        # the learns only read the dataset and write to their own output dir / log, so they can run concurrently
+        tasks = [(j, t, p) for j in range(len(splits)) for t, p in product(types, ps)]
+        def run(task):
+            j, t, p = task
+            return task, self._learn(cache, splits[j][0], t, p, R, f"i{j}_{t}_{p}")
+        if self._inner_workers > 1:
+            with ThreadPoolExecutor(max_workers=self._inner_workers) as ex:
+                results = list(ex.map(run, tasks))
+        else:
+            results = [run(task) for task in tasks]
+        for (j, t, p), (mtype, rules, _) in results:
+            gva = splits[j][1]
+            Xv, yv = full_X[gva], full_y[gva]
+            for k in range(R + 1):
+                kk = min(k, len(rules))  # Kover repeats the last model if the path stopped early
+                scores[(t, p)][j, k] = self._score(yv, self._prefix_predictions(Xv, mtype, rules, kk),
+                                                   self._selection_metric)
 
         # Kover's selection order: lowest mean score; ties → fewer rules; then p closest to 1
         best = None
