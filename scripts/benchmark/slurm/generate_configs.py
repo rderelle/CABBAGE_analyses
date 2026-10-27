@@ -427,6 +427,22 @@ EXTERNAL_MODELS = {
                   "scm_model_type": "conjunction disjunction",
                   "n_cpu": 8,
               }},
+    # Kover SCM with nested-CV model selection (see models/kover_cv_wrapper.py).
+    # Same p grid / max_rules / model types as "kover" so the only difference
+    # is how the model size is chosen (inner CV vs the bound).
+    "kover_cv": {"name": "kover_cv", "type": "external",
+                 "params": {
+                     "container_runtime": "singularity",
+                     "sif_path": "~/sif-images/kover.sif",
+                     "model_type": "scm",
+                     "max_rules": 10,
+                     "p": "0.1 1.0 10.0",
+                     "hp_choice": "nested_cv",
+                     "inner_folds": 3,
+                     "selection_metric": "risk",
+                     "scm_model_type": "conjunction disjunction",
+                     "n_cpu": 1,
+                 }},
     "resfinder": {"name": "resfinder", "type": "external",
                   "params": {
                       "cache_dir": "",
@@ -712,7 +728,7 @@ def generate(
                             ext["params"]["cache_dir"] = str(
                                 pathlib.Path(resfinder_cache_root) / species_dir
                             )
-                    elif ext_name == "kover":
+                    elif ext_name in ("kover", "kover_cv"):
                         ext["params"]["sif_path"] = kover_sif
                     elif ext_name == "amrrules":
                         ext["params"]["antibiotic"] = drug_safe
@@ -789,7 +805,7 @@ def main():
     )
     parser.add_argument(
         "--include-externals", nargs="*", default=None,
-        help="External models to include (choices: kover, resfinder, amrrules). "
+        help="External models to include (choices: kover, kover_cv, resfinder, amrrules). "
              "E.g. --include-externals kover resfinder amrrules",
     )
     parser.add_argument(
