@@ -1,7 +1,7 @@
 # CABBAGE analyses
 
-Official (but private) repo for the AMR genotype/phenotype heritability and
-ML benchmarking.
+End-to-end pipeline for bacterial antimicrobial resistance (AMR) genomic feature
+generation, strain clustering, and machine-learning benchmarking.
 
 It takes bacterial assemblies from end to end: build **per-(species, drug)
 cohorts** from the master phenotype file → turn each species' genomes into
@@ -73,8 +73,8 @@ runnable directly (see [Snakemake workflow](#snakemake-workflow-orchestration)).
 9. [Utilities](#utilities)
 
 ------------------------------------------------------------------------
-### data
-Everything is stored in `/path/to/cabbagedata/`.<br/>
+### Data
+Genome assemblies and proteomes from AllTheBacteria are expected under a user-specified data root (e.g. `/path/to/cabbagedata/`):<br/>
 
 Genomic data are located in:
 - ATB assembly files: `ATB_assemblies`
